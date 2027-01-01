@@ -1,1 +1,110 @@
-# Whitelist
+# Minecraft Whitelist Manager
+
+A Java 17 project for managing Minecraft whitelist applications through Discord. It includes a Discord bot backed by PostgreSQL, a WebSocket endpoint for Minecraft instances, and shared protocol models.
+
+## Features
+
+- Discord users submit whitelist applications with a Minecraft username. The bot resolves the Mojang profile and stores its canonical name and UUID.
+- Admins and moderators vote on applications. Applications are approved when at least 70% of the server's staff approve; the bot then creates the whitelist link and assigns the configured whitelist role.
+- Members with the configured legacy whitelist role can migrate through the application flow.
+- The bot registers Minecraft instances through `/instance-create`, creates Discord channels for them, and gives the admin a one-time instance token.
+- Authenticated instances receive the active whitelist on WebSocket connection. The endpoint also accepts chat messages and batches of interaction logs.
+- Flyway manages the PostgreSQL schema.
+
+## Project layout
+
+| Module | Purpose |
+| --- | --- |
+| `bot` | Discord bot, database access and migrations, instance WebSocket server |
+| `shared` | Shared protocol and data types |
+| `minecraft-mod` | Early-stage Minecraft-side module containing WebSocket and disk-buffer components; it is not yet a ready-to-install Fabric/Forge mod |
+
+## Requirements
+
+- Java 17
+- Gradle (the repository does not currently include a Gradle wrapper)
+- Docker with the Compose plugin, or a separately managed PostgreSQL database
+- A Discord bot application and a Discord server where you can configure bot permissions and roles
+
+## Configuration
+
+Copy the example environment file and fill in the values:
+
+```sh
+cp .env.example .env
+```
+
+The sample database settings match the included local Compose service. Configure the Discord IDs and roles for the features you intend to use:
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | Yes | Discord bot token |
+| `DATABASE_URL` | Yes | JDBC URL for PostgreSQL |
+| `DATABASE_USER` | Yes | PostgreSQL username |
+| `DATABASE_PASSWORD` | Yes | PostgreSQL password |
+| `APPLICATION_ENTRY_CHANNEL_ID` | For the entry flow | Protected channel where the bot posts application instructions |
+| `APPLICATIONS_CHANNEL_ID` | For staff review | Channel where new application embeds are posted |
+| `WHITELIST_ROLE_ID` | For whitelist role assignment | Role assigned when an application is approved |
+| `ADMIN_ROLE_ID` | For staff commands | Role allowed to create instances and vote on applications |
+| `MODERATOR_ROLE_ID` | For staff voting | Additional role allowed to vote on applications |
+| `CONNECTED_CHAT_ROLE_ID` | For connected-chat opt-in | Role controlled by the game-controller reaction |
+| `DEPRECATED_WHITELIST_ROLE_ID` | For legacy migration | Existing role used to identify applications eligible for migration |
+| `WEBSOCKET_PORT` | No | Instance WebSocket listen port; defaults to `8081` |
+| `WELCOME_MESSAGE` | No | Custom entry-channel welcome; has a built-in default |
+| `RULES_MESSAGE` | No | Custom entry-channel rules reminder; has a built-in default |
+
+`DISCORD_GUILD_ID` and `SUPPORT_CHANNEL_ID` are present in `.env.example` but are not currently used by the bot.
+
+The bot reads environment variables from its process; it does not load `.env` automatically. To load the file in a POSIX-compatible shell before running Gradle:
+
+```sh
+set -a
+. ./.env
+set +a
+```
+
+Optional `WELCOME_MESSAGE` and `RULES_MESSAGE` variables customize the entry-channel messages. They default to a short welcome and rules reminder.
+
+Invite the Discord bot with permissions appropriate for the configured features, including managing roles, messages, channels, and bans. Enable the **Server Members Intent** in the Discord Developer Portal. Place the bot's highest role above roles it needs to assign.
+
+## Run locally
+
+Start the included PostgreSQL service:
+
+```sh
+docker compose up -d postgres
+```
+
+After loading `.env` as shown above, run the bot:
+
+```sh
+gradle :bot:run
+```
+
+On startup, the bot applies pending migrations and listens for Minecraft instance WebSocket connections on the configured port. To apply migrations without starting the Discord bot:
+
+```sh
+gradle :bot:run --args='--migrate-only'
+```
+
+Stop the database service with `docker compose down`. The database data is stored in the Compose volume and is retained when the service is stopped.
+
+## Build and test
+
+Run all module tests and build outputs with:
+
+```sh
+gradle test
+gradle build
+```
+
+## Discord setup notes
+
+- `APPLICATION_ENTRY_CHANNEL_ID` is the protected application entry channel. On startup, the bot replaces its recent messages with the welcome/rules text, an Apply button, and connected-chat instructions. Messages posted in this channel are deleted and cause the author to be banned.
+- `APPLICATIONS_CHANNEL_ID` is where staff review application embeds. Staff need the configured admin or moderator role to vote; only admins can use `/instance-create`.
+- `CONNECTED_CHAT_ROLE_ID` is assigned or removed when a member adds or removes the game-controller reaction (🎮). The bot posts this reaction in the entry channel.
+- Keep the configured role IDs and channel IDs up to date if you rename or replace Discord roles or channels.
+
+## Minecraft instance integration
+
+Use `/instance-create` to register an instance and create its Discord channels. Configure the Minecraft-side integration with the endpoint where the bot is reachable and the instance token returned by the command. WebSocket connections authenticate with that token as a Bearer token. The `minecraft-mod` module is currently an early-stage code module; loader metadata and in-game integration still need to be added before it can be installed as a Minecraft mod.
