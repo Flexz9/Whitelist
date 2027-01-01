@@ -1,6 +1,6 @@
 # Minecraft Whitelist Manager
 
-A Java 17 project for managing Minecraft whitelist applications through Discord. It includes a Discord bot backed by PostgreSQL, a WebSocket endpoint for Minecraft instances, and shared protocol models.
+A Java 21 project for managing Minecraft whitelist applications through Discord. It includes a Discord bot backed by PostgreSQL, a WebSocket endpoint for Minecraft instances, and shared protocol models.
 
 ## Features
 
@@ -17,11 +17,11 @@ A Java 17 project for managing Minecraft whitelist applications through Discord.
 | --- | --- |
 | `bot` | Discord bot, database access and migrations, instance WebSocket server |
 | `shared` | Shared protocol and data types |
-| `minecraft-mod` | Early-stage Minecraft-side module containing WebSocket and disk-buffer components; it is not yet a ready-to-install Fabric/Forge mod |
+| `minecraft-mod` | NeoForge 1.21.1 server mod that connects over WebSocket and applies full whitelist syncs |
 
 ## Requirements
 
-- Java 17
+- Java 21
 - Gradle (the repository does not currently include a Gradle wrapper)
 - Docker with the Compose plugin, or a separately managed PostgreSQL database
 - A Discord bot application and a Discord server where you can configure bot permissions and roles
@@ -110,4 +110,4 @@ gradle build
 
 ## Minecraft instance integration
 
-Use `/instance-create` to register an instance and create its Discord channels. Configure the Minecraft-side integration with the endpoint where the bot is reachable and the instance token returned by the command. WebSocket connections authenticate with that token as a Bearer token. The `minecraft-mod` module is currently an early-stage code module; loader metadata and in-game integration still need to be added before it can be installed as a Minecraft mod.
+Use `/instance-create` to register an instance and create its Discord channels. Install the JAR from `minecraft-mod/build/libs/` on the NeoForge 1.21.1 dedicated server, then set the bot's `ws://` or `wss://` endpoint and the returned instance token in the generated `whitelistmanager-server.toml` server config. The mod reconnects automatically and applies each full whitelist sync on the server thread. Before applying the first sync, it saves an existing `whitelist.json` as `whitelist.json.whitelistmanager-backup`; each full sync then replaces the active whitelist with the bot's approved entries.

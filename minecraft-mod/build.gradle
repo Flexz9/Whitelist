@@ -1,9 +1,51 @@
 plugins {
     id 'java'
+    id 'net.neoforged.gradle.userdev' version '7.1.39'
+}
+
+version = project.version
+group = project.group
+
+base {
+    archivesName = 'whitelistmanager'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+runs {
+    server {
+        server()
+        argument '--nogui'
+        modSource sourceSets.main
+    }
+}
+
+repositories {
+    maven {
+        url = 'https://maven.neoforged.net/releases'
+    }
 }
 
 dependencies {
     implementation project(':shared')
+    implementation 'net.neoforged:neoforge:21.1.172'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+}
+
+tasks.named('jar', Jar).configure {
+    from project(':shared').sourceSets.main.output
+}
+
+tasks.withType(ProcessResources).configureEach {
+    def replaceProperties = [
+            mod_id     : 'whitelistmanager',
+            mod_name   : 'Whitelist Manager',
+            mod_version: project.version
+    ]
+    inputs.properties replaceProperties
+
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand replaceProperties
+    }
 }
