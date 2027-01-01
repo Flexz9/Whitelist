@@ -1,0 +1,148 @@
+package com.whitelistmanager.bot;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.UUID;
+import java.util.Map;
+import java.util.HashMap;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+public final class ApplicationRepository {
+    private final Database database;
+
+    public ApplicationRepository(Database database) {
+        this.database = database;
+    }
+
+    public boolean hasOpenApplication(String discordUserId) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT 1 FROM applications WHERE discord_user_id = ? AND status = 'open'")) {
+            statement.setString(1, discordUserId);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        }
+    }
+
+    public UUID submit(String discordUserId, String minecraftName, UUID minecraftUuid,
+                       String answersJson, boolean deprecatedMigration) throws SQLException {
+        UUID applicationId = UUID.randomUUID();
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     INSERT INTO applications(
+                         id, discord_user_id, minecraft_name, minecraft_uuid, answers,
+                         status, deprecated_migration, expires_at
+                     ) VALUES (?, ?, ?, ?, ?::jsonb, 'open', ?, NOW() + INTERVAL '14 days')
+                     """)) {
+            statement.setObject(1, applicationId);
+            statement.setString(2, discordUserId);
+            statement.setString(3, minecraftName);
+            statement.setObject(4, minecraftUuid);
+            statement.setString(5, answersJson);
+            statement.setBoolean(6, deprecatedMigration);
+            statement.executeUpdate();
+            return applicationId;
+        }
+    }
+
+    public void approve(UUID applicationId, String discordUserId, String minecraftName,
+                        UUID minecraftUuid, String decisionReason) throws SQLException {
+        try (Connection connection = database.connection()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement application = connection.prepareStatement("""
+                    UPDATE applications
+                    SET status = 'approved', decided_at = NOW(), decision_reason = ?
+                    WHERE id = ? AND status = 'open'
+                    """);
+                 PreparedStatement link = connection.prepareStatement("""
+                    INSERT INTO whitelist_links(
+                        discord_user_id, minecraft_uuid, minecraft_name, active, approved_at, updated_at
+                    ) VALUES (?, ?, ?, TRUE, NOW(), NOW())
+                    ON CONFLICT(discord_user_id) DO UPDATE SET
+                        minecraft_uuid = EXCLUDED.minecraft_uuid,
+                        minecraft_name = EXCLUDED.minecraft_name,
+                        active = TRUE,
+                        approved_at = NOW(),
+                        updated_at = NOW()
+                    """)) {
+                application.setString(1, decisionReason);
+                application.setObject(2, applicationId);
+                application.executeUpdate();
+
+                link.setString(1, discordUserId);
+                link.setObject(2, minecraftUuid);
+                link.setString(3, minecraftName);
+                link.executeUpdate();
+                connection.commit();
+            } catch (SQLException error) {
+                connection.rollback();
+                throw error;
+            } finally {
+                connection.setAutoCommit(true);
+            }
+        }
+    }
+
+    public void expireUndecidedApplications() throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE applications
+                     SET status = 'expired', decided_at = NOW(),
+                         decision_reason = 'No decision within 14 days'
+                     WHERE status = 'open' AND expires_at <= NOW()
+                     """)) {
+            statement.executeUpdate();
+        }
+    }
+
+    public void setVote(UUID applicationId, String staffUserId, boolean approved) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE applications
+                     SET staff_votes = staff_votes || jsonb_build_object(CAST(? AS text), CAST(? AS text))
+                     WHERE id = ? AND status = 'open'
+                     """)) {
+            statement.setString(1, staffUserId);
+            statement.setString(2, approved ? "approve" : "reject");
+            statement.setObject(3, applicationId);
+            statement.executeUpdate();
+        }
+    }
+
+    public VoteSummary getVoteSummary(UUID applicationId) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT discord_user_id, minecraft_name, minecraft_uuid, staff_votes
+                     FROM applications WHERE id = ? AND status = 'open'
+                     """)) {
+            statement.setObject(1, applicationId);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return null;
+                }
+                Map<String, String> votes = new HashMap<>();
+                ObjectMapper mapper = new ObjectMapper();
+                try {
+                    var node = mapper.readTree(result.getString("staff_votes"));
+                    node.fields().forEachRemaining(field ->
+                            votes.put(field.getKey(), field.getValue().asText()));
+                } catch (Exception error) {
+                    throw new SQLException("Could not parse staff votes", error);
+                }
+                return new VoteSummary(
+                        result.getString("discord_user_id"),
+                        result.getString("minecraft_name"),
+                        UUID.fromString(result.getString("minecraft_uuid")),
+                        votes
+                );
+            }
+        }
+    }
+
+    public record VoteSummary(String discordUserId, String minecraftName, UUID minecraftUuid,
+                              Map<String, String> votes) {
+    }
+}

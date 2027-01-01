@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: whitelist
+      POSTGRES_USER: whitelist
+      POSTGRES_PASSWORD: whitelist
+    ports:
+      - "5432:5432"
+    volumes:
+      - whitelist-postgres:/var/lib/postgresql/data
+
+volumes:
+  whitelist-postgres:

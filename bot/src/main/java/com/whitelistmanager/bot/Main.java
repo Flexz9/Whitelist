@@ -1,0 +1,40 @@
+package com.whitelistmanager.bot;
+
+import net.dv8tion.jda.api.JDABuilder;
+import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.requests.GatewayIntent;
+
+public final class Main {
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "--migrate-only".equals(args[0])) {
+            String url = System.getenv("DATABASE_URL");
+            String user = System.getenv("DATABASE_USER");
+            String password = System.getenv("DATABASE_PASSWORD");
+            if (url == null || user == null || password == null) {
+                throw new IllegalStateException("DATABASE_URL, DATABASE_USER, and DATABASE_PASSWORD are required");
+            }
+            try (Database database = new Database(url, user, password)) {
+                database.migrate();
+            }
+            return;
+        }
+        BotConfig config = BotConfig.load();
+        Database database = new Database(config.databaseUrl(), config.databaseUser(), config.databasePassword());
+        database.migrate();
+
+        JDA jda = JDABuilder.createLight(config.discordToken(),
+                        GatewayIntent.GUILD_MEMBERS,
+                        GatewayIntent.GUILD_MESSAGES,
+                        GatewayIntent.GUILD_MESSAGE_REACTIONS)
+                .addEventListeners(new DiscordBot(config, database))
+                .build();
+
+        InstanceWebSocketServer webSocketServer = new InstanceWebSocketServer(config, database, jda);
+        webSocketServer.start();
+
+        Runtime.getRuntime().addShutdownHook(new Thread(database::close));
+    }
+
+    private Main() {
+    }
+}

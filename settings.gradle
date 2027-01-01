@@ -1,0 +1,3 @@
+rootProject.name = 'minecraft-whitelist-manager'
+
+include 'shared', 'bot', 'minecraft-mod'
