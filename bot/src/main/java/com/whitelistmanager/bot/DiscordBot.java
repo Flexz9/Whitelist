@@ -5,6 +5,7 @@ import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.events.session.ReadyEvent;
 import net.dv8tion.jda.api.entities.emoji.Emoji;
+import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberRemoveEvent;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberRoleAddEvent;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberRoleRemoveEvent;
@@ -28,7 +29,6 @@ import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.concurrent.TimeUnit;
 import java.util.UUID;
@@ -42,6 +42,7 @@ public final class DiscordBot extends ListenerAdapter {
     private final ApplicationRepository applications;
     private final InstanceRepository instances;
     private final MinecraftProfileResolver profiles;
+    private volatile String connectedChatMessageId;
 
     public DiscordBot(BotConfig config, Database database) {
         this.config = config;
@@ -79,7 +80,10 @@ public final class DiscordBot extends ListenerAdapter {
                 .setActionRow(Button.primary("minecraft_apply", "Apply"))
                 .queue();
         entry.sendMessage("React with " + CONNECTED_CHAT_EMOJI + " to join the connected game chat.")
-                .queue(message -> message.addReaction(Emoji.fromUnicode(CONNECTED_CHAT_EMOJI)).queue());
+                .queue(message -> {
+                    connectedChatMessageId = message.getId();
+                    message.addReaction(Emoji.fromUnicode(CONNECTED_CHAT_EMOJI)).queue();
+                });
     }
 
     private void purgeEntryChannel(TextChannel entry) {
@@ -113,10 +117,14 @@ public final class DiscordBot extends ListenerAdapter {
 
     @Override
     public void onMessageReactionAdd(@NotNull MessageReactionAddEvent event) {
-        if (!isConnectedChatReaction(event)) {
+        if (event.getUser().isBot() || !isConnectedChatReaction(event)) {
             return;
         }
-        setConnectedChatRole(event.getMember(), true);
+        Member member = event.getMember();
+        if (member != null && member.getRoles().stream()
+                .anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
+            setConnectedChatRole(member, true);
+        }
     }
 
     @Override
@@ -131,12 +139,16 @@ public final class DiscordBot extends ListenerAdapter {
     private boolean isConnectedChatReaction(MessageReactionAddEvent event) {
         return config.connectedChatRoleId() != null
                 && !config.connectedChatRoleId().isBlank()
+                && connectedChatMessageId != null
+                && connectedChatMessageId.equals(event.getMessageId())
                 && event.getReaction().getEmoji().getName().equals(CONNECTED_CHAT_EMOJI);
     }
 
     private boolean isConnectedChatReaction(MessageReactionRemoveEvent event) {
         return config.connectedChatRoleId() != null
                 && !config.connectedChatRoleId().isBlank()
+                && connectedChatMessageId != null
+                && connectedChatMessageId.equals(event.getMessageId())
                 && event.getReaction().getEmoji().getName().equals(CONNECTED_CHAT_EMOJI);
     }
 
@@ -306,6 +318,11 @@ public final class DiscordBot extends ListenerAdapter {
                         .setEphemeral(true)
                         .queue();
             } else if (ApplicationPolicy.impossible(approvalCount, rejectionCount, staffIds.size())) {
+                if (!applications.reject(applicationId,
+                        "Application could no longer reach 70% approval")) {
+                    event.reply("This application is already decided.").setEphemeral(true).queue();
+                    return;
+                }
                 event.getGuild().ban(net.dv8tion.jda.api.entities.UserSnowflake.fromId(summary.discordUserId()), 0, TimeUnit.SECONDS)
                         .reason("Minecraft application could no longer reach 70% approval")
                         .queue();
@@ -335,82 +352,92 @@ public final class DiscordBot extends ListenerAdapter {
             event.reply("Only admins can register instances.").setEphemeral(true).queue();
             return;
         }
+        event.deferReply(true).queue();
         try {
             String ip = event.getOption("ip").getAsString();
             int port = event.getOption("port").getAsInt();
             String name = event.getOption("name").getAsString();
             String modpack = event.getOption("modpack").getAsString();
-            InstanceRepository.CreatedInstance instance = instances.create(name, ip, port, modpack);
-
             var guild = event.getGuild();
+            if (config.whitelistRoleId() == null || config.whitelistRoleId().isBlank()) {
+                throw new IllegalStateException("WHITELIST_ROLE_ID must be configured for connected-chat permissions");
+            }
+            var whitelistRole = guild.getRoleById(config.whitelistRoleId());
+            if (whitelistRole == null) {
+                throw new IllegalStateException("Configured whitelist role was not found");
+            }
+
+            InstanceRepository.CreatedInstance instance = instances.create(name, ip, port, modpack);
             var category = guild.createCategory(name).complete();
             var general = category.createTextChannel("general").complete();
             var info = category.createTextChannel("info").complete();
-            var connected = category.createTextChannel("connected-chat").complete();
+            var connected = category.createTextChannel("connected-chat")
+                    .addPermissionOverride(guild.getPublicRole(), null, java.util.List.of(Permission.VIEW_CHANNEL))
+                    .addPermissionOverride(whitelistRole,
+                            java.util.List.of(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND, Permission.MESSAGE_HISTORY),
+                            null)
+                    .complete();
             info.sendMessage("Server: " + ip + ":" + port).queue();
             instances.updateDiscordChannels(instance.id(), category.getId(), general.getId(),
                     info.getId(), connected.getId());
 
-            event.reply("Instance created. Configure the mod with this token: `" + instance.token() + "`")
-                    .setEphemeral(true)
+            event.getHook().sendMessage("Instance created. Configure the mod with this token: `" + instance.token() + "`")
                     .queue();
         } catch (Exception error) {
             LOG.error("Could not create Minecraft instance", error);
-            event.reply("Instance creation failed.").setEphemeral(true).queue();
+            event.getHook().sendMessage("Instance creation failed.").queue();
         }
     }
 
     @Override
     public void onGuildMemberJoin(@NotNull GuildMemberJoinEvent event) {
-        updateMemberState(event.getMember().getId(), "active");
+        try {
+            if (applications.setWhitelistLinkActive(event.getMember().getId(), true)) {
+                var whitelistRole = event.getGuild().getRoleById(config.whitelistRoleId());
+                if (whitelistRole != null) {
+                    event.getGuild().addRoleToMember(event.getMember(), whitelistRole)
+                            .reason("Restore whitelist access after rejoining")
+                            .queue();
+                }
+            }
+        } catch (SQLException error) {
+            LOG.error("Could not restore whitelist access for rejoining member {}",
+                    event.getMember().getId(), error);
+        }
     }
 
     @Override
     public void onGuildMemberRemove(@NotNull GuildMemberRemoveEvent event) {
-        updateMemberState(event.getUser().getId(), "inactive");
+        setWhitelistLinkState(event.getUser().getId(), false);
     }
 
     @Override
     public void onGuildMemberUpdate(@NotNull GuildMemberUpdateEvent event) {
         if (event.getMember().getRoles().stream()
                 .anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
-            updateMemberState(event.getMember().getId(), "active");
+            setWhitelistLinkState(event.getMember().getId(), true);
         }
     }
 
     @Override
     public void onGuildMemberRoleAdd(@NotNull GuildMemberRoleAddEvent event) {
         if (event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
-            updateMemberState(event.getMember().getId(), "active");
+            setWhitelistLinkState(event.getMember().getId(), true);
         }
     }
 
     @Override
     public void onGuildMemberRoleRemove(@NotNull GuildMemberRoleRemoveEvent event) {
         if (event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
-            updateMemberState(event.getMember().getId(), "inactive");
+            setWhitelistLinkState(event.getMember().getId(), false);
         }
     }
 
-    private void updateMemberState(String discordUserId, String state) {
-        try (java.sql.Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
-                     INSERT INTO discord_members(discord_user_id, whitelist_state, joined_at, left_at, updated_at)
-                     VALUES (?, ?, CASE WHEN ? = 'active' THEN NOW() ELSE NULL END,
-                             CASE WHEN ? = 'inactive' THEN NOW() ELSE NULL END, NOW())
-                     ON CONFLICT(discord_user_id) DO UPDATE SET
-                         whitelist_state = EXCLUDED.whitelist_state,
-                         joined_at = CASE WHEN EXCLUDED.whitelist_state = 'active' THEN NOW() ELSE discord_members.joined_at END,
-                         left_at = CASE WHEN EXCLUDED.whitelist_state = 'inactive' THEN NOW() ELSE discord_members.left_at END,
-                         updated_at = NOW()
-                     """)) {
-            statement.setString(1, discordUserId);
-            statement.setString(2, state);
-            statement.setString(3, state);
-            statement.setString(4, state);
-            statement.executeUpdate();
+    private void setWhitelistLinkState(String discordUserId, boolean active) {
+        try {
+            applications.setWhitelistLinkActive(discordUserId, active);
         } catch (SQLException error) {
-            LOG.error("Could not update Discord member state", error);
+            LOG.error("Could not update whitelist link state for member {}", discordUserId, error);
         }
     }
 }

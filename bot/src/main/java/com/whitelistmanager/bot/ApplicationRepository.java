@@ -86,6 +86,32 @@ public final class ApplicationRepository {
         }
     }
 
+    public boolean reject(UUID applicationId, String decisionReason) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE applications
+                     SET status = 'rejected', decided_at = NOW(), decision_reason = ?
+                     WHERE id = ? AND status = 'open'
+                     """)) {
+            statement.setString(1, decisionReason);
+            statement.setObject(2, applicationId);
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    public boolean setWhitelistLinkActive(String discordUserId, boolean active) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE whitelist_links
+                     SET active = ?, updated_at = NOW()
+                     WHERE discord_user_id = ?
+                     """)) {
+            statement.setBoolean(1, active);
+            statement.setString(2, discordUserId);
+            return statement.executeUpdate() > 0;
+        }
+    }
+
     public void expireUndecidedApplications() throws SQLException {
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement("""

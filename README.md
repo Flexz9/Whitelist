@@ -102,7 +102,10 @@ gradle build
 
 - `APPLICATION_ENTRY_CHANNEL_ID` is the protected application entry channel. On startup, the bot replaces its recent messages with the welcome/rules text, an Apply button, and connected-chat instructions. Messages posted in this channel are deleted and cause the author to be banned.
 - `APPLICATIONS_CHANNEL_ID` is where staff review application embeds. Staff need the configured admin or moderator role to vote; only admins can use `/instance-create`.
-- `CONNECTED_CHAT_ROLE_ID` is assigned or removed when a member adds or removes the game-controller reaction (🎮). The bot posts this reaction in the entry channel.
+- Applications expire after 14 days without a decision. A rejected application is closed before the applicant is banned.
+- Members who leave the Discord server are removed from the active Minecraft whitelist; their whitelist role and access are restored if they rejoin.
+- `CONNECTED_CHAT_ROLE_ID` is assigned or removed when a whitelisted member adds or removes the game-controller reaction (🎮) on the bot's entry-channel prompt. The bot posts this reaction in the entry channel.
+- Instance `connected-chat` channels are visible only to members with the configured whitelist role.
 - Keep the configured role IDs and channel IDs up to date if you rename or replace Discord roles or channels.
 
 ## Minecraft instance integration
