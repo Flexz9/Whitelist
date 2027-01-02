@@ -7,6 +7,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Base64;
+import java.util.Optional;
 import java.util.UUID;
 
 public final class InstanceRepository {
@@ -35,6 +36,42 @@ public final class InstanceRepository {
             statement.executeUpdate();
         }
         return new CreatedInstance(id, token);
+    }
+
+    public Optional<CreatedInstance> renewToken(String name) throws SQLException {
+        String token = generateToken();
+        try (Connection connection = database.connection()) {
+            boolean previousAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try (PreparedStatement update = connection.prepareStatement("""
+                    UPDATE minecraft_instances SET token_hash = ? WHERE name = ?
+                    """)) {
+                update.setString(1, hashToken(token));
+                update.setString(2, name);
+                if (update.executeUpdate() == 0) {
+                    connection.rollback();
+                    return Optional.empty();
+                }
+
+                try (PreparedStatement select = connection.prepareStatement(
+                        "SELECT id FROM minecraft_instances WHERE name = ?")) {
+                    select.setString(1, name);
+                    try (var result = select.executeQuery()) {
+                        if (!result.next()) {
+                            throw new SQLException("Instance disappeared during token renewal");
+                        }
+                        UUID id = result.getObject("id", UUID.class);
+                        connection.commit();
+                        return Optional.of(new CreatedInstance(id, token));
+                    }
+                }
+            } catch (SQLException error) {
+                connection.rollback();
+                throw error;
+            } finally {
+                connection.setAutoCommit(previousAutoCommit);
+            }
+        }
     }
 
     public void updateDiscordChannels(UUID id, String categoryId, String generalId, String infoId,

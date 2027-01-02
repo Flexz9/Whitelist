@@ -30,8 +30,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 public final class DiscordBot extends ListenerAdapter {
     private static final Logger LOG = LoggerFactory.getLogger(DiscordBot.class);
@@ -43,6 +45,7 @@ public final class DiscordBot extends ListenerAdapter {
     private final InstanceRepository instances;
     private final MinecraftProfileResolver profiles;
     private volatile String connectedChatMessageId;
+    private volatile InstanceWebSocketServer webSocketServer;
 
     public DiscordBot(BotConfig config, Database database) {
         this.config = config;
@@ -59,7 +62,9 @@ public final class DiscordBot extends ListenerAdapter {
                         .addOption(OptionType.STRING, "ip", "Server IP", true)
                         .addOption(OptionType.INTEGER, "port", "Server port", true)
                         .addOption(OptionType.STRING, "name", "Instance name", true)
-                        .addOption(OptionType.STRING, "modpack", "Modpack name", true)
+                        .addOption(OptionType.STRING, "modpack", "Modpack name", true),
+                Commands.slash("instance-renew-token", "Replace an instance token")
+                        .addOption(OptionType.STRING, "name", "Instance name", true)
         ).queue();
 
         if (config.entryChannelId() == null || config.entryChannelId().isBlank()) {
@@ -343,12 +348,14 @@ public final class DiscordBot extends ListenerAdapter {
 
     @Override
     public void onSlashCommandInteraction(@NotNull SlashCommandInteractionEvent event) {
+        if (event.getName().equals("instance-renew-token")) {
+            handleInstanceTokenRenewal(event);
+            return;
+        }
         if (!event.getName().equals("instance-create")) {
             return;
         }
-        if (event.getMember() == null
-                || event.getMember().getRoles().stream()
-                .noneMatch(role -> role.getId().equals(config.adminRoleId()))) {
+        if (!hasAdminRole(event.getMember())) {
             event.reply("Only admins can register instances.").setEphemeral(true).queue();
             return;
         }
@@ -387,6 +394,56 @@ public final class DiscordBot extends ListenerAdapter {
             LOG.error("Could not create Minecraft instance", error);
             event.getHook().sendMessage("Instance creation failed.").queue();
         }
+    }
+
+    private void handleInstanceTokenRenewal(SlashCommandInteractionEvent event) {
+        if (!hasAdminRole(event.getMember())) {
+            event.reply("Only admins can renew instance tokens.").setEphemeral(true).queue();
+            return;
+        }
+
+        InstanceWebSocketServer currentWebSocketServer = webSocketServer;
+        if (currentWebSocketServer == null) {
+            event.reply("Instance connections are not available right now.")
+                    .setEphemeral(true)
+                    .queue();
+            return;
+        }
+
+        event.deferReply(true).queue();
+        String instanceName = event.getOption("name").getAsString();
+        try {
+            var renewed = instances.renewToken(instanceName);
+            if (renewed.isEmpty()) {
+                event.getHook().sendMessage("No instance named `" + instanceName + "` was found.")
+                        .queue();
+                return;
+            }
+
+            InstanceRepository.CreatedInstance instance = renewed.get();
+            currentWebSocketServer.disconnectInstance(instance.id());
+            event.getHook().sendMessage("Token renewed for `" + instanceName
+                            + "`. Configure the instance with this token: `" + instance.token() + "`")
+                    .queue();
+        } catch (Exception error) {
+            LOG.error("Could not renew token for instance {}", instanceName, error);
+            event.getHook().sendMessage("Instance token renewal failed.").queue();
+        }
+    }
+
+    void setWebSocketServer(InstanceWebSocketServer webSocketServer) {
+        this.webSocketServer = webSocketServer;
+    }
+
+    private boolean hasAdminRole(Member member) {
+        return member != null && hasAdminRole(
+                member.getRoles().stream().map(role -> role.getId()).collect(Collectors.toSet()),
+                config.adminRoleId()
+        );
+    }
+
+    static boolean hasAdminRole(Set<String> roleIds, String adminRoleId) {
+        return adminRoleId != null && !adminRoleId.isBlank() && roleIds.contains(adminRoleId);
     }
 
     @Override

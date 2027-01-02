@@ -7,7 +7,7 @@ A Java 21 project for managing Minecraft whitelist applications through Discord.
 - Discord users submit whitelist applications with a Minecraft username. The bot resolves the Mojang profile and stores its canonical name and UUID.
 - Admins and moderators vote on applications. Applications are approved when at least 70% of the server's staff approve; the bot then creates the whitelist link and assigns the configured whitelist role.
 - Members with the configured legacy whitelist role can migrate through the application flow.
-- The bot registers Minecraft instances through `/instance-create`, creates Discord channels for them, and gives the admin a one-time instance token.
+- The bot registers Minecraft instances through `/instance-create`, creates Discord channels for them, and gives the admin a one-time instance token. Admins can replace a token with `/instance-renew-token`.
 - Authenticated instances receive the active whitelist on WebSocket connection. The endpoint also accepts chat messages and batches of interaction logs.
 - Flyway manages the PostgreSQL schema.
 
@@ -101,7 +101,7 @@ gradle build
 ## Discord setup notes
 
 - `APPLICATION_ENTRY_CHANNEL_ID` is the protected application entry channel. On startup, the bot replaces its recent messages with the welcome/rules text, an Apply button, and connected-chat instructions. Messages posted in this channel are deleted and cause the author to be banned.
-- `APPLICATIONS_CHANNEL_ID` is where staff review application embeds. Staff need the configured admin or moderator role to vote; only admins can use `/instance-create`.
+- `APPLICATIONS_CHANNEL_ID` is where staff review application embeds. Staff need the configured admin or moderator role to vote; only admins can use `/instance-create` and `/instance-renew-token`.
 - Applications expire after 14 days without a decision. A rejected application is closed before the applicant is banned.
 - Members who leave the Discord server are removed from the active Minecraft whitelist; their whitelist role and access are restored if they rejoin.
 - `CONNECTED_CHAT_ROLE_ID` is assigned or removed when a whitelisted member adds or removes the game-controller reaction (🎮) on the bot's entry-channel prompt. The bot posts this reaction in the entry channel.
@@ -110,4 +110,4 @@ gradle build
 
 ## Minecraft instance integration
 
-Use `/instance-create` to register an instance and create its Discord channels. Install the JAR from `minecraft-mod/build/libs/` on the NeoForge 1.21.1 dedicated server, then set the bot's `ws://` or `wss://` endpoint and the returned instance token in the generated `whitelistmanager-server.toml` server config. The mod reconnects automatically and applies each full whitelist sync on the server thread. Before applying the first sync, it saves an existing `whitelist.json` as `whitelist.json.whitelistmanager-backup`; each full sync then replaces the active whitelist with the bot's approved entries.
+Use `/instance-create` to register an instance and create its Discord channels. Install the JAR from `minecraft-mod/build/libs/` on the NeoForge 1.21.1 dedicated server, then set the bot's `ws://` or `wss://` endpoint and the returned instance token in `config/whitelistmanager-common.toml`. This common config is not synced to connecting clients, so the instance token remains server-side. To rotate a token, run `/instance-renew-token` with the instance name; the bot invalidates the old token, disconnects that instance, and returns the new token ephemerally. The mod reconnects automatically and applies each full whitelist sync on the server thread. Before applying the first sync, it saves an existing `whitelist.json` as `whitelist.json.whitelistmanager-backup`; each full sync then replaces the active whitelist with the bot's approved entries.

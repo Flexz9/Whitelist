@@ -43,16 +43,18 @@ public final class Main {
             }
         }, 0, 1, TimeUnit.HOURS);
 
+        DiscordBot discordBot = new DiscordBot(config, database);
         JDA jda = JDABuilder.createLight(config.discordToken(),
                         GatewayIntent.GUILD_MEMBERS,
                         GatewayIntent.GUILD_MESSAGES,
                         GatewayIntent.GUILD_MESSAGE_REACTIONS)
                 .setMemberCachePolicy(MemberCachePolicy.ALL)
                 .setChunkingFilter(ChunkingFilter.ALL)
-                .addEventListeners(new DiscordBot(config, database))
+                .addEventListeners(discordBot)
                 .build();
 
         InstanceWebSocketServer webSocketServer = new InstanceWebSocketServer(config, database, jda);
+        discordBot.setWebSocketServer(webSocketServer);
         webSocketServer.start();
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {

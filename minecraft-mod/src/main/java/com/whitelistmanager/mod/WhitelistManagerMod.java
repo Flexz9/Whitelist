@@ -37,7 +37,7 @@ public final class WhitelistManagerMod {
     private volatile ModWebSocketClient client;
 
     public WhitelistManagerMod(ModContainer modContainer) {
-        modContainer.registerConfig(ModConfig.Type.SERVER, WhitelistManagerConfig.SPEC);
+        modContainer.registerConfig(ModConfig.Type.COMMON, WhitelistManagerConfig.SPEC);
         NeoForge.EVENT_BUS.register(this);
     }
 
@@ -46,7 +46,7 @@ public final class WhitelistManagerMod {
         String endpoint = WhitelistManagerConfig.ENDPOINT.get();
         String token = WhitelistManagerConfig.TOKEN.get();
         if (endpoint.isBlank() || token.isBlank()) {
-            LOG.warn("Whitelist Manager is not connected: configure endpoint and token in whitelistmanager-server.toml");
+            LOG.warn("Whitelist Manager is not connected: configure endpoint and token in config/whitelistmanager-common.toml");
             return;
         }
 

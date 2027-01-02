@@ -6,6 +6,8 @@ import net.dv8tion.jda.api.JDA;
 import org.java_websocket.WebSocket;
 import org.java_websocket.handshake.ClientHandshake;
 import org.java_websocket.server.WebSocketServer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
@@ -21,6 +23,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class InstanceWebSocketServer extends WebSocketServer {
+    private static final Logger LOG = LoggerFactory.getLogger(InstanceWebSocketServer.class);
+
     private final BotConfig config;
     private final Database database;
     private final JDA jda;
@@ -198,6 +202,22 @@ public final class InstanceWebSocketServer extends WebSocketServer {
 
     public void broadcast(String message) {
         broadcast(message, connections.keySet());
+    }
+
+    public int disconnectInstance(UUID instanceId) {
+        int disconnected = 0;
+        for (Map.Entry<WebSocket, UUID> entry : connections.entrySet()) {
+            if (!instanceId.equals(entry.getValue())) {
+                continue;
+            }
+            try {
+                entry.getKey().close(4001, "Instance token renewed");
+                disconnected++;
+            } catch (RuntimeException error) {
+                LOG.error("Could not disconnect renewed instance {}", instanceId, error);
+            }
+        }
+        return disconnected;
     }
 
     @Override
