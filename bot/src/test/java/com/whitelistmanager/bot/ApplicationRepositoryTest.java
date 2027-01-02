@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,8 +31,8 @@ class ApplicationRepositoryTest {
                         minecraft_name VARCHAR(16) NOT NULL,
                         active BOOLEAN NOT NULL DEFAULT TRUE,
                         staff_revoked BOOLEAN NOT NULL DEFAULT FALSE,
-                        approved_at TIMESTAMP,
-                        updated_at TIMESTAMP
+                        approved_at TIMESTAMP WITH TIME ZONE,
+                        updated_at TIMESTAMP WITH TIME ZONE
                     )
                     """);
             statement.execute("""
@@ -72,6 +73,35 @@ class ApplicationRepositoryTest {
         assertTrue(applications.getWhitelistLink("member").orElseThrow().active());
         assertFalse(applications.restoreWhitelistLink("member"));
         assertEquals(1, applications.getWhitelistLinks().size());
+    }
+
+    @Test
+    void startupReconciliationRecognizesRejoinAfterLastLinkUpdate() throws SQLException {
+        insertWhitelistLink("member");
+        setWhitelistLinkUpdatedAt("member", Instant.parse("2025-01-01T00:00:00Z"));
+
+        assertTrue(applications.restoreWhitelistLinkOnRejoin(
+                "member", Instant.parse("2025-01-02T00:00:00Z")));
+        assertTrue(applications.getWhitelistLink("member").orElseThrow().active());
+
+        assertTrue(applications.revokeWhitelistLink("member"));
+        assertFalse(applications.restoreWhitelistLinkOnRejoin(
+                "member", Instant.parse("2025-01-03T00:00:00Z")));
+        assertFalse(applications.getWhitelistLink("member").orElseThrow().active());
+    }
+
+    @Test
+    void normalApprovalClearsStaffRevocationOnExistingLink() throws SQLException {
+        insertWhitelistLink("member");
+        UUID applicationId = insertApplication("member", "open");
+        assertTrue(applications.revokeWhitelistLink("member"));
+        assertTrue(applications.isWhitelistLinkStaffRevoked("member"));
+
+        assertTrue(applications.approve(
+                applicationId, "member", "Alex", UUID.randomUUID(), "Staff approval"));
+
+        assertFalse(applications.isWhitelistLinkStaffRevoked("member"));
+        assertTrue(applications.getWhitelistLink("member").orElseThrow().active());
     }
 
     @Test
@@ -164,6 +194,17 @@ class ApplicationRepositoryTest {
             statement.setString(1, discordUserId);
             statement.setObject(2, minecraftUuid);
             statement.setString(3, "Steve");
+            statement.executeUpdate();
+        }
+    }
+
+    private void setWhitelistLinkUpdatedAt(String discordUserId, Instant updatedAt) throws SQLException {
+        try (var connection = database.connection();
+             var statement = connection.prepareStatement("""
+                     UPDATE whitelist_links SET updated_at = ? WHERE discord_user_id = ?
+                     """)) {
+            statement.setObject(1, updatedAt.atOffset(java.time.ZoneOffset.UTC));
+            statement.setString(2, discordUserId);
             statement.executeUpdate();
         }
     }

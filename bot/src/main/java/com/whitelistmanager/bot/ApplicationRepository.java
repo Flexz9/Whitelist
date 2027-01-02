@@ -7,6 +7,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -84,21 +87,30 @@ public final class ApplicationRepository {
                     return false;
                 }
 
+                int updated;
                 try (PreparedStatement link = connection.prepareStatement("""
-                        INSERT INTO whitelist_links(
-                            discord_user_id, minecraft_uuid, minecraft_name, active, approved_at, updated_at
-                        ) VALUES (?, ?, ?, TRUE, NOW(), NOW())
-                        ON CONFLICT(discord_user_id) DO UPDATE SET
-                            minecraft_uuid = EXCLUDED.minecraft_uuid,
-                            minecraft_name = EXCLUDED.minecraft_name,
-                            active = TRUE,
-                            approved_at = NOW(),
-                            updated_at = NOW()
+                        UPDATE whitelist_links
+                        SET minecraft_uuid = ?, minecraft_name = ?, active = TRUE,
+                            approved_at = NOW(), updated_at = NOW(), staff_revoked = FALSE
+                        WHERE discord_user_id = ?
                         """)) {
-                    link.setString(1, discordUserId);
-                    link.setObject(2, minecraftUuid);
-                    link.setString(3, minecraftName);
-                    link.executeUpdate();
+                    link.setObject(1, minecraftUuid);
+                    link.setString(2, minecraftName);
+                    link.setString(3, discordUserId);
+                    updated = link.executeUpdate();
+                }
+                if (updated == 0) {
+                    try (PreparedStatement link = connection.prepareStatement("""
+                            INSERT INTO whitelist_links(
+                                discord_user_id, minecraft_uuid, minecraft_name,
+                                active, approved_at, updated_at
+                            ) VALUES (?, ?, ?, TRUE, NOW(), NOW())
+                            """)) {
+                        link.setString(1, discordUserId);
+                        link.setObject(2, minecraftUuid);
+                        link.setString(3, minecraftName);
+                        link.executeUpdate();
+                    }
                 }
                 connection.commit();
                 return true;
@@ -171,6 +183,33 @@ public final class ApplicationRepository {
                      """)) {
             statement.setString(1, discordUserId);
             return statement.executeUpdate() > 0;
+        }
+    }
+
+    public boolean restoreWhitelistLinkOnRejoin(String discordUserId, Instant memberJoinedAt)
+            throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE whitelist_links
+                     SET active = TRUE, updated_at = NOW()
+                     WHERE discord_user_id = ? AND staff_revoked = FALSE
+                       AND updated_at < ?
+                     """)) {
+            statement.setString(1, discordUserId);
+            statement.setObject(2, OffsetDateTime.ofInstant(memberJoinedAt, ZoneOffset.UTC));
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    public boolean isWhitelistLinkStaffRevoked(String discordUserId) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT staff_revoked FROM whitelist_links WHERE discord_user_id = ?
+                     """)) {
+            statement.setString(1, discordUserId);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() && result.getBoolean("staff_revoked");
+            }
         }
     }
 

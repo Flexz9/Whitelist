@@ -328,6 +328,10 @@ public final class DiscordBot extends ListenerAdapter {
             boolean deprecated = event.getMember() != null
                     && event.getMember().getRoles().stream()
                     .anyMatch(role -> role.getId().equals(config.deprecatedWhitelistRoleId()));
+            boolean staffRevoked = deprecated
+                    && applications.isWhitelistLinkStaffRevoked(event.getUser().getId());
+            boolean autoApproveDeprecated = ApplicationPolicy.shouldAutoApproveDeprecatedMigration(
+                    deprecated, staffRevoked);
             UUID applicationId = applications.submit(
                     event.getUser().getId(),
                     profile.name(),
@@ -335,7 +339,7 @@ public final class DiscordBot extends ListenerAdapter {
                     "{}",
                     deprecated
             );
-            if (deprecated) {
+            if (autoApproveDeprecated) {
                 if (!applications.approve(applicationId, event.getUser().getId(), profile.name(),
                         minecraftUuid, "Deprecated whitelist role migration")) {
                     throw new IllegalStateException("Deprecated migration application was already decided");
@@ -344,6 +348,8 @@ public final class DiscordBot extends ListenerAdapter {
                 event.getGuild().addRoleToMember(event.getMember(), event.getGuild().getRoleById(config.whitelistRoleId()))
                         .reason("Deprecated whitelist migration")
                         .queue();
+                removeDeprecatedWhitelistRole(
+                        event.getGuild(), event.getMember(), "Deprecated whitelist migration approved");
             } else if (config.applicationsChannelId() != null) {
                 TextChannel applicationsChannel = event.getJDA().getTextChannelById(config.applicationsChannelId());
                 if (applicationsChannel != null) {
@@ -369,7 +375,7 @@ public final class DiscordBot extends ListenerAdapter {
                             });
                 }
             }
-            event.getHook().sendMessage(deprecated
+            event.getHook().sendMessage(autoApproveDeprecated
                             ? "Your existing whitelist migration was approved."
                             : "Application submitted successfully.")
                     .setEphemeral(true)
@@ -445,6 +451,10 @@ public final class DiscordBot extends ListenerAdapter {
                     event.getGuild().addRoleToMember(applicant, whitelistRole)
                             .reason("Minecraft application approved")
                             .queue();
+                }
+                if (applicant != null) {
+                    removeDeprecatedWhitelistRole(
+                            event.getGuild(), applicant, "Minecraft application approved");
                 }
                 event.reply("Application approved and Minecraft whitelist link created.")
                         .setEphemeral(true)
@@ -639,6 +649,7 @@ public final class DiscordBot extends ListenerAdapter {
             if (changed) {
                 link.ifPresent(this::broadcastWhitelistUpdate);
             }
+
             if (link.isPresent()) {
                 var whitelistRole = event.getGuild().getRoleById(config.whitelistRoleId());
                 if (whitelistRole != null) {
@@ -650,6 +661,18 @@ public final class DiscordBot extends ListenerAdapter {
         } catch (SQLException error) {
             LOG.error("Could not restore whitelist access for rejoining member {}",
                     event.getMember().getId(), error);
+        }
+    }
+
+    private void removeDeprecatedWhitelistRole(Guild guild, Member member, String reason) {
+        String deprecatedRoleId = config.deprecatedWhitelistRoleId();
+        if (deprecatedRoleId == null || deprecatedRoleId.isBlank()) {
+            return;
+        }
+        var deprecatedRole = guild.getRoleById(deprecatedRoleId);
+        if (deprecatedRole != null && member.getRoles().stream()
+                .anyMatch(role -> role.getId().equals(deprecatedRoleId))) {
+            guild.removeRoleFromMember(member, deprecatedRole).reason(reason).queue();
         }
     }
 
@@ -754,12 +777,21 @@ public final class DiscordBot extends ListenerAdapter {
 
                 boolean hasWhitelistRole = member.getRoles().stream()
                         .anyMatch(role -> role.getId().equals(config.whitelistRoleId()));
+                boolean restoredOnRejoin = !hasWhitelistRole
+                        && applications.restoreWhitelistLinkOnRejoin(
+                                link.discordUserId(), member.getTimeJoined().toInstant());
                 boolean changed = hasWhitelistRole
                         ? applications.restoreWhitelistLink(link.discordUserId())
-                        : applications.revokeWhitelistLink(link.discordUserId());
+                        : restoredOnRejoin || applications.revokeWhitelistLink(link.discordUserId());
                 if (changed) {
                     applications.getWhitelistLink(link.discordUserId())
-                            .ifPresent(entry -> broadcastWhitelistUpdate(entry, hasWhitelistRole));
+                            .ifPresent(entry -> broadcastWhitelistUpdate(
+                                    entry, hasWhitelistRole || restoredOnRejoin));
+                }
+                if (restoredOnRejoin) {
+                    guild.addRoleToMember(member, guild.getRoleById(config.whitelistRoleId()))
+                            .reason("Restore whitelist access after rejoining while the bot was offline")
+                            .queue();
                 }
             }
         } catch (SQLException error) {

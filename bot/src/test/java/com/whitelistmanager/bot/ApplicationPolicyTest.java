@@ -28,6 +28,13 @@ class ApplicationPolicyTest {
     }
 
     @Test
+    void doesNotAutoApproveDeprecatedMigrationForStaffRevokedLinks() {
+        assertTrue(ApplicationPolicy.shouldAutoApproveDeprecatedMigration(true, false));
+        assertFalse(ApplicationPolicy.shouldAutoApproveDeprecatedMigration(true, true));
+        assertFalse(ApplicationPolicy.shouldAutoApproveDeprecatedMigration(false, false));
+    }
+
+    @Test
     void canStillReachApprovalWithRemainingStaff() {
         assertTrue(ApplicationPolicy.canStillReachApproval(6, 10));
         assertTrue(ApplicationPolicy.canStillReachApproval(4, 10));

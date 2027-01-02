@@ -30,6 +30,11 @@ public final class ApplicationPolicy {
         return approvalCount + remainingVotes < requiredApprovals(staffCount);
     }
 
+    public static boolean shouldAutoApproveDeprecatedMigration(boolean hasDeprecatedRole,
+                                                               boolean staffRevoked) {
+        return hasDeprecatedRole && !staffRevoked;
+    }
+
     public static int countUnique(Set<String> first, Set<String> second) {
         java.util.Set<String> all = new java.util.HashSet<>(first);
         all.addAll(second);
