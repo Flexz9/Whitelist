@@ -140,6 +140,24 @@ class ApplicationRepositoryTest {
     }
 
     @Test
+    void detectsAnOpenApplicationForTheSameMinecraftUuid() throws SQLException {
+        UUID minecraftUuid = UUID.randomUUID();
+        insertApplication("first-applicant", "open", minecraftUuid);
+
+        assertTrue(applications.hasOpenApplicationForMinecraftUuid(minecraftUuid));
+        assertFalse(applications.hasOpenApplicationForMinecraftUuid(UUID.randomUUID()));
+
+        try (var connection = database.connection();
+             var statement = connection.prepareStatement("""
+                     UPDATE applications SET status = 'rejected' WHERE minecraft_uuid = ?
+                     """)) {
+            statement.setObject(1, minecraftUuid);
+            statement.executeUpdate();
+        }
+        assertFalse(applications.hasOpenApplicationForMinecraftUuid(minecraftUuid));
+    }
+
+    @Test
     void expiresApplicationsAndReturnsTheirDiscordPosts() throws SQLException {
         UUID applicationId = UUID.randomUUID();
         try (var connection = database.connection();
@@ -210,15 +228,20 @@ class ApplicationRepositoryTest {
     }
 
     private UUID insertApplication(String discordUserId, String status) throws SQLException {
+        return insertApplication(discordUserId, status, null);
+    }
+
+    private UUID insertApplication(String discordUserId, String status, UUID minecraftUuid) throws SQLException {
         UUID applicationId = UUID.randomUUID();
         try (var connection = database.connection();
              var statement = connection.prepareStatement("""
-                     INSERT INTO applications(id, discord_user_id, status, expires_at)
-                     VALUES (?, ?, ?, TIMESTAMP '2999-01-01 00:00:00')
+                     INSERT INTO applications(id, discord_user_id, status, minecraft_uuid, expires_at)
+                     VALUES (?, ?, ?, ?, TIMESTAMP '2999-01-01 00:00:00')
                      """)) {
             statement.setObject(1, applicationId);
             statement.setString(2, discordUserId);
             statement.setString(3, status);
+            statement.setObject(4, minecraftUuid);
             statement.executeUpdate();
         }
         return applicationId;

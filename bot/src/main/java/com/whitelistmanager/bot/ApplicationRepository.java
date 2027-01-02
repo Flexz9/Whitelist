@@ -35,6 +35,19 @@ public final class ApplicationRepository {
         }
     }
 
+    public boolean hasOpenApplicationForMinecraftUuid(UUID minecraftUuid) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT 1 FROM applications
+                     WHERE minecraft_uuid = ? AND status = 'open'
+                     """)) {
+            statement.setObject(1, minecraftUuid);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        }
+    }
+
     public boolean isMinecraftUuidLinkedToAnotherUser(UUID minecraftUuid, String discordUserId)
             throws SQLException {
         try (Connection connection = database.connection();

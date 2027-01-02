@@ -35,6 +35,7 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -87,7 +88,16 @@ public final class DiscordBot extends ListenerAdapter {
             return;
         }
 
-        purgeEntryChannel(entry);
+        purgeEntryChannel(entry).whenComplete((ignored, error) -> {
+            if (error != null) {
+                LOG.error("Could not purge entry channel before posting startup messages", error);
+                return;
+            }
+            postEntryChannelMessages(entry);
+        });
+    }
+
+    private void postEntryChannelMessages(TextChannel entry) {
         entry.sendMessage(config.welcomeMessage()).queue();
         entry.sendMessage(config.rulesMessage()).queue();
         entry.sendMessage("Post an application to join the Minecraft servers.")
@@ -100,22 +110,28 @@ public final class DiscordBot extends ListenerAdapter {
                 });
     }
 
-    private void purgeEntryChannel(TextChannel entry) {
-        purgeEntryChannel(entry.getHistory());
+    private CompletableFuture<Void> purgeEntryChannel(TextChannel entry) {
+        return purgeEntryChannel(entry.getHistory());
     }
 
-    private void purgeEntryChannel(MessageHistory history) {
-        history.retrievePast(100).queue(messages -> {
-            for (Message message : messages) {
-                message.delete().reason("Protected entry channel startup purge").queue(
-                        null,
-                        error -> LOG.debug("Could not purge entry message {}", message.getId())
-                );
-            }
-            if (messages.size() == 100) {
-                purgeEntryChannel(history);
-            }
-        }, error -> LOG.error("Could not retrieve entry-channel history for startup purge", error));
+    private CompletableFuture<Void> purgeEntryChannel(MessageHistory history) {
+        return history.retrievePast(100).submit().thenCompose(messages -> {
+            CompletableFuture<?>[] deletions = messages.stream()
+                    .map(message -> message.delete()
+                            .reason("Protected entry channel startup purge")
+                            .submit()
+                            .handle((ignored, error) -> {
+                                if (error != null) {
+                                    LOG.debug("Could not purge entry message {}", message.getId(), error);
+                                }
+                                return null;
+                            }))
+                    .toArray(CompletableFuture[]::new);
+            return CompletableFuture.allOf(deletions).thenCompose(ignored ->
+                    messages.size() == 100
+                            ? purgeEntryChannel(history)
+                            : CompletableFuture.completedFuture(null));
+        });
     }
 
     private void updateConnectedChatPermissions(ReadyEvent event) {
@@ -320,6 +336,13 @@ public final class DiscordBot extends ListenerAdapter {
                 event.getHook().sendMessage(
                                 "That Minecraft account is already linked to another Discord user. "
                                         + "Please contact staff if you think this is an error.")
+                        .setEphemeral(true)
+                        .queue();
+                return;
+            }
+            if (applications.hasOpenApplicationForMinecraftUuid(minecraftUuid)) {
+                event.getHook().sendMessage(
+                                "There is already an open application for that Minecraft account.")
                         .setEphemeral(true)
                         .queue();
                 return;
