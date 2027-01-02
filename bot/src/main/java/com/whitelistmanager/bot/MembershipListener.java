@@ -160,6 +160,8 @@ public final class MembershipListener extends ListenerAdapter {
     }
 
     private void reconcileWhitelistLinks(Guild guild) {
+        reconcileOpenApplications(guild);
+
         if (!DiscordBot.isConfigured(config.whitelistRoleId())) {
             LOG.error("WHITELIST_ROLE_ID is not configured; whitelist links were not reconciled");
             return;
@@ -200,6 +202,18 @@ public final class MembershipListener extends ListenerAdapter {
             }
         } catch (SQLException error) {
             LOG.error("Could not reconcile whitelist links with guild {}", guild.getId(), error);
+        }
+    }
+
+    void reconcileOpenApplications(Guild guild) {
+        try {
+            for (String discordUserId : applications.getOpenApplicationDiscordUserIds()) {
+                if (guild.getMemberById(discordUserId) == null) {
+                    applications.closeOpenApplications(discordUserId);
+                }
+            }
+        } catch (SQLException error) {
+            LOG.error("Could not reconcile open applications with guild {}", guild.getId(), error);
         }
     }
 

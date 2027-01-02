@@ -11,6 +11,10 @@ public final class ApplicationPolicy {
                 && ((double) approvals / (double) staffCount) >= APPROVAL_FRACTION;
     }
 
+    public static boolean isApproved(int approvals, int staffCount, boolean applicantIsGuildMember) {
+        return applicantIsGuildMember && isApproved(approvals, staffCount);
+    }
+
     public static int requiredApprovals(int staffCount) {
         return (int) Math.ceil(staffCount * APPROVAL_FRACTION);
     }

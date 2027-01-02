@@ -20,6 +20,12 @@ class ApplicationPolicyTest {
     }
 
     @Test
+    void doesNotApproveWhenApplicantIsNotAGuildMember() {
+        assertFalse(ApplicationPolicy.isApproved(10, 10, false));
+        assertTrue(ApplicationPolicy.isApproved(7, 10, true));
+    }
+
+    @Test
     void detectsImpossibleApplications() {
         assertTrue(ApplicationPolicy.impossible(3, 6, 10));
         assertFalse(ApplicationPolicy.impossible(7, 0, 10));

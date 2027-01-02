@@ -221,7 +221,20 @@ public final class ApplicationVotingListener extends ListenerAdapter {
             }
 
             int required = ApplicationPolicy.requiredApprovals(staffIds.size());
-            if (ApplicationPolicy.isApproved(approvalCount, staffIds.size())) {
+            Member applicant = event.getGuild().getMemberById(summary.discordUserId());
+            boolean approvalThresholdReached = ApplicationPolicy.isApproved(
+                    approvalCount, staffIds.size());
+            boolean eligibleForApproval = ApplicationPolicy.isApproved(
+                    approvalCount, staffIds.size(), applicant != null);
+            if (approvalThresholdReached && !eligibleForApproval) {
+                applications.closeOpenApplications(summary.discordUserId());
+                disableApplicationButtons(event.getMessage());
+                event.reply("Cannot approve an application from someone who is no longer in the server.")
+                        .setEphemeral(true)
+                        .queue();
+                return;
+            }
+            if (eligibleForApproval) {
                 if (!applications.approve(applicationId, summary.discordUserId(), summary.minecraftName(),
                         summary.minecraftUuid(),
                         "Approved by " + approvalCount + " of " + staffIds.size() + " staff")) {
@@ -233,7 +246,6 @@ public final class ApplicationVotingListener extends ListenerAdapter {
                         approvalCount, rejectionCount, true);
                 broadcasts.broadcast(new WhitelistEntry(
                         summary.minecraftUuid().toString(), summary.minecraftName(), true));
-                Member applicant = event.getGuild().getMemberById(summary.discordUserId());
                 var whitelistRole = event.getGuild().getRoleById(config.whitelistRoleId());
                 if (applicant != null && whitelistRole != null) {
                     event.getGuild().addRoleToMember(applicant, whitelistRole)

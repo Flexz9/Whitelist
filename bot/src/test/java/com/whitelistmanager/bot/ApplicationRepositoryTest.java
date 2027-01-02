@@ -130,6 +130,16 @@ class ApplicationRepositoryTest {
     }
 
     @Test
+    void listsOnlyDistinctApplicantsWithOpenApplications() throws SQLException {
+        insertApplication("applicant", "open");
+        insertApplication("applicant", "open");
+        insertApplication("applicant", "rejected");
+        insertApplication("other-applicant", "closed");
+
+        assertEquals(java.util.List.of("applicant"), applications.getOpenApplicationDiscordUserIds());
+    }
+
+    @Test
     void detectsMinecraftUuidLinkedToAnotherDiscordUser() throws SQLException {
         UUID minecraftUuid = UUID.randomUUID();
         insertWhitelistLink("linked-member", minecraftUuid);

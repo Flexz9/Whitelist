@@ -251,6 +251,20 @@ public final class ApplicationRepository {
                      """, statement -> statement.setString(1, discordUserId));
     }
 
+    public List<String> getOpenApplicationDiscordUserIds() throws SQLException {
+        return database.query("""
+                     SELECT DISTINCT discord_user_id
+                     FROM applications
+                     WHERE status = 'open'
+                     """, result -> {
+            List<String> discordUserIds = new ArrayList<>();
+            while (result.next()) {
+                discordUserIds.add(result.getString("discord_user_id"));
+            }
+            return discordUserIds;
+        });
+    }
+
     public List<ApplicationPost> expireUndecidedApplications() throws SQLException {
         try (Connection connection = database.connection()) {
             connection.setAutoCommit(false);
