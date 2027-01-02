@@ -96,8 +96,12 @@ public final class InstanceCommandListener extends ListenerAdapter {
             var category = guild.createCategory(name).complete();
             var general = category.createTextChannel("general").complete();
             var info = category.createTextChannel("info").complete();
-            TextChannel connected = category.createTextChannel("connected-chat").complete();
-            EntryChannelListener.applyConnectedChatPermissions(config, connected);
+            var connectedChatOverrides = EntryChannelListener.connectedChatPermissionOverrides(
+                    guild.getSelfMember(), guild.getPublicRole(), whitelistRole, connectedChatRole);
+            var connectedChatAction = category.createTextChannel("connected-chat");
+            connectedChatOverrides.forEach(override -> connectedChatAction.addPermissionOverride(
+                    override.holder(), override.allowed(), override.denied()));
+            TextChannel connected = connectedChatAction.complete();
             info.sendMessage("Server: " + ip + ":" + port).queue();
             instances.updateDiscordChannels(instance.id(), category.getId(), general.getId(),
                     info.getId(), connected.getId());

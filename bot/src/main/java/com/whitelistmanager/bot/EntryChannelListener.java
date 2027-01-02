@@ -2,6 +2,7 @@ package com.whitelistmanager.bot;
 
 import com.whitelistmanager.shared.WhitelistEntry;
 import net.dv8tion.jda.api.entities.Guild;
+import net.dv8tion.jda.api.entities.IPermissionHolder;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.MessageHistory;
@@ -128,27 +129,43 @@ public final class EntryChannelListener extends ListenerAdapter {
             return;
         }
 
+        List<ConnectedChatPermissionOverride> overrides = connectedChatPermissionOverrides(
+                guild.getSelfMember(), guild.getPublicRole(), whitelistRole, connectedChatRole);
+        ConnectedChatPermissionOverride botOverride = overrides.get(0);
+        channel.upsertPermissionOverride(botOverride.holder())
+                .setPermissions(botOverride.allowed(), botOverride.denied())
+                .queue(ignored -> overrides.subList(1, overrides.size())
+                                .forEach(override -> applyConnectedChatPermissionOverride(channel, override)),
+                        error -> LOG.error("Could not grant the bot access to connected-chat channel {}",
+                                channel.getId(), error));
+    }
+
+    static List<ConnectedChatPermissionOverride> connectedChatPermissionOverrides(
+            IPermissionHolder bot, IPermissionHolder everyone, IPermissionHolder whitelistRole,
+            IPermissionHolder connectedChatRole) {
         List<Permission> channelPermissions = List.of(
                 Permission.VIEW_CHANNEL,
                 Permission.MESSAGE_SEND,
                 Permission.MESSAGE_HISTORY
         );
-        channel.upsertPermissionOverride(guild.getPublicRole())
-                .setPermissions(List.of(), List.of(Permission.VIEW_CHANNEL))
-                .queue(null, error -> LOG.error("Could not restrict connected-chat channel {} for everyone",
-                        channel.getId(), error));
-        channel.upsertPermissionOverride(whitelistRole)
-                .setPermissions(List.of(), List.of(Permission.VIEW_CHANNEL))
-                .queue(null, error -> LOG.error("Could not restrict connected-chat channel {} for whitelist role",
-                        channel.getId(), error));
-        channel.upsertPermissionOverride(connectedChatRole)
-                .setPermissions(channelPermissions, List.of())
-                .queue(null, error -> LOG.error("Could not grant connected-chat access to role {} in channel {}",
-                        connectedChatRole.getId(), channel.getId(), error));
-        channel.upsertPermissionOverride(guild.getSelfMember())
-                .setPermissions(channelPermissions, List.of())
-                .queue(null, error -> LOG.error("Could not grant the bot access to connected-chat channel {}",
-                        channel.getId(), error));
+        return List.of(
+                new ConnectedChatPermissionOverride(bot, channelPermissions, List.of()),
+                new ConnectedChatPermissionOverride(everyone, List.of(), List.of(Permission.VIEW_CHANNEL)),
+                new ConnectedChatPermissionOverride(whitelistRole, List.of(), List.of(Permission.VIEW_CHANNEL)),
+                new ConnectedChatPermissionOverride(connectedChatRole, channelPermissions, List.of())
+        );
+    }
+
+    static void applyConnectedChatPermissionOverride(
+            TextChannel channel, ConnectedChatPermissionOverride override) {
+        channel.upsertPermissionOverride(override.holder())
+                .setPermissions(override.allowed(), override.denied())
+                .queue(null, error -> LOG.error("Could not apply connected-chat permissions for holder {} in channel {}",
+                        override.holder().getId(), channel.getId(), error));
+    }
+
+    static record ConnectedChatPermissionOverride(
+            IPermissionHolder holder, List<Permission> allowed, List<Permission> denied) {
     }
 
 
