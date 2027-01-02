@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,13 +30,20 @@ class ApplicationRepositoryTest {
                         minecraft_name VARCHAR(16) NOT NULL,
                         active BOOLEAN NOT NULL DEFAULT TRUE,
                         staff_revoked BOOLEAN NOT NULL DEFAULT FALSE,
+                        approved_at TIMESTAMP,
                         updated_at TIMESTAMP
                     )
                     """);
             statement.execute("""
                     CREATE TABLE applications (
+                        id UUID PRIMARY KEY,
                         discord_user_id VARCHAR(64) NOT NULL,
                         status VARCHAR(16) NOT NULL,
+                        minecraft_name VARCHAR(16),
+                        minecraft_uuid UUID,
+                        expires_at TIMESTAMP,
+                        applications_channel_id VARCHAR(64),
+                        applications_message_id VARCHAR(64),
                         decided_at TIMESTAMP,
                         decision_reason VARCHAR(256)
                     )
@@ -91,27 +99,87 @@ class ApplicationRepositoryTest {
         }
     }
 
+    @Test
+    void detectsMinecraftUuidLinkedToAnotherDiscordUser() throws SQLException {
+        UUID minecraftUuid = UUID.randomUUID();
+        insertWhitelistLink("linked-member", minecraftUuid);
+
+        assertTrue(applications.isMinecraftUuidLinkedToAnotherUser(minecraftUuid, "applicant"));
+        assertFalse(applications.isMinecraftUuidLinkedToAnotherUser(minecraftUuid, "linked-member"));
+        assertFalse(applications.isMinecraftUuidLinkedToAnotherUser(UUID.randomUUID(), "applicant"));
+    }
+
+    @Test
+    void expiresApplicationsAndReturnsTheirDiscordPosts() throws SQLException {
+        UUID applicationId = UUID.randomUUID();
+        try (var connection = database.connection();
+             var statement = connection.prepareStatement("""
+                     INSERT INTO applications(
+                         id, discord_user_id, status, expires_at,
+                         applications_channel_id, applications_message_id
+                     ) VALUES (?, ?, 'open', ?, ?, ?)
+                     """)) {
+            statement.setObject(1, applicationId);
+            statement.setString(2, "applicant");
+            statement.setTimestamp(3, Timestamp.valueOf("2000-01-01 00:00:00"));
+            statement.setString(4, "channel");
+            statement.setString(5, "message");
+            statement.executeUpdate();
+        }
+
+        assertEquals(
+                new ApplicationRepository.ApplicationPost(applicationId, "channel", "message"),
+                applications.expireUndecidedApplications().getFirst()
+        );
+        assertTrue(applications.expireUndecidedApplications().isEmpty());
+
+        try (var connection = database.connection();
+             var statement = connection.prepareStatement("SELECT status FROM applications WHERE id = ?")) {
+            statement.setObject(1, applicationId);
+            try (var result = statement.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals("expired", result.getString("status"));
+            }
+        }
+    }
+
+    @Test
+    void doesNotCreateWhitelistLinkWhenApplicationIsAlreadyClosed() throws SQLException {
+        UUID applicationId = insertApplication("applicant", "expired");
+
+        assertFalse(applications.approve(applicationId, "applicant", "Steve", UUID.randomUUID(), "late vote"));
+        assertTrue(applications.getWhitelistLink("applicant").isEmpty());
+    }
+
     private void insertWhitelistLink(String discordUserId) throws SQLException {
+        insertWhitelistLink(discordUserId, UUID.randomUUID());
+    }
+
+    private void insertWhitelistLink(String discordUserId, UUID minecraftUuid) throws SQLException {
         try (var connection = database.connection();
              var statement = connection.prepareStatement("""
                      INSERT INTO whitelist_links(discord_user_id, minecraft_uuid, minecraft_name)
                      VALUES (?, ?, ?)
                      """)) {
             statement.setString(1, discordUserId);
-            statement.setObject(2, UUID.randomUUID());
+            statement.setObject(2, minecraftUuid);
             statement.setString(3, "Steve");
             statement.executeUpdate();
         }
     }
 
-    private void insertApplication(String discordUserId, String status) throws SQLException {
+    private UUID insertApplication(String discordUserId, String status) throws SQLException {
+        UUID applicationId = UUID.randomUUID();
         try (var connection = database.connection();
              var statement = connection.prepareStatement("""
-                     INSERT INTO applications(discord_user_id, status) VALUES (?, ?)
+                     INSERT INTO applications(id, discord_user_id, status, expires_at)
+                     VALUES (?, ?, ?, TIMESTAMP '2999-01-01 00:00:00')
                      """)) {
-            statement.setString(1, discordUserId);
-            statement.setString(2, status);
+            statement.setObject(1, applicationId);
+            statement.setString(2, discordUserId);
+            statement.setString(3, status);
             statement.executeUpdate();
         }
+        return applicationId;
     }
 }

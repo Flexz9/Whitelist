@@ -20,6 +20,7 @@ import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
 import net.dv8tion.jda.api.interactions.components.buttons.Button;
+import net.dv8tion.jda.api.interactions.components.ActionRow;
 import net.dv8tion.jda.api.interactions.commands.build.Commands;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
 import net.dv8tion.jda.api.interactions.components.text.TextInput;
@@ -284,6 +285,15 @@ public final class DiscordBot extends ListenerAdapter {
                 event.getHook().sendMessage("That Minecraft name could not be found.").setEphemeral(true).queue();
                 return;
             }
+            UUID minecraftUuid = UUID.fromString(profile.uuid());
+            if (applications.isMinecraftUuidLinkedToAnotherUser(minecraftUuid, event.getUser().getId())) {
+                event.getHook().sendMessage(
+                                "That Minecraft account is already linked to another Discord user. "
+                                        + "Please contact staff if you think this is an error.")
+                        .setEphemeral(true)
+                        .queue();
+                return;
+            }
 
             boolean deprecated = event.getMember() != null
                     && event.getMember().getRoles().stream()
@@ -291,13 +301,15 @@ public final class DiscordBot extends ListenerAdapter {
             UUID applicationId = applications.submit(
                     event.getUser().getId(),
                     profile.name(),
-                    UUID.fromString(profile.uuid()),
+                    minecraftUuid,
                     "{}",
                     deprecated
             );
             if (deprecated) {
-                applications.approve(applicationId, event.getUser().getId(), profile.name(),
-                        UUID.fromString(profile.uuid()), "Deprecated whitelist role migration");
+                if (!applications.approve(applicationId, event.getUser().getId(), profile.name(),
+                        minecraftUuid, "Deprecated whitelist role migration")) {
+                    throw new IllegalStateException("Deprecated migration application was already decided");
+                }
                 broadcastWhitelistUpdate(new WhitelistEntry(profile.uuid(), profile.name(), true));
                 event.getGuild().addRoleToMember(event.getMember(), event.getGuild().getRoleById(config.whitelistRoleId()))
                         .reason("Deprecated whitelist migration")
@@ -312,11 +324,19 @@ public final class DiscordBot extends ListenerAdapter {
                             .addField("UUID", profile.uuid(), false)
                             .setFooter("Application " + applicationId);
                     applicationsChannel.sendMessageEmbeds(embed.build())
-                            .setActionRow(
-                                    Button.success("application_approve:" + applicationId, "Approve"),
-                                    Button.danger("application_reject:" + applicationId, "Reject")
-                            )
-                            .queue();
+                            .setActionRow(applicationVoteButtons(applicationId, 0, 0, false)
+                                    .toArray(Button[]::new))
+                            .queue(message -> {
+                                try {
+                                    applications.setApplicationPostMessage(
+                                            applicationId, applicationsChannel.getId(), message.getId());
+                                    if (applications.getVoteSummary(applicationId) == null) {
+                                        disableApplicationButtons(message);
+                                    }
+                                } catch (SQLException error) {
+                                    LOG.error("Could not save application post for {}", applicationId, error);
+                                }
+                            });
                 }
             }
             event.getHook().sendMessage(deprecated
@@ -348,6 +368,7 @@ public final class DiscordBot extends ListenerAdapter {
             applications.setVote(applicationId, event.getUser().getId(), approved);
             ApplicationRepository.VoteSummary summary = applications.getVoteSummary(applicationId);
             if (summary == null) {
+                disableApplicationButtons(event.getMessage());
                 event.reply("This application is already decided.").setEphemeral(true).queue();
                 return;
             }
@@ -377,8 +398,15 @@ public final class DiscordBot extends ListenerAdapter {
 
             int required = ApplicationPolicy.requiredApprovals(staffIds.size());
             if (ApplicationPolicy.isApproved(approvalCount, staffIds.size())) {
-                applications.approve(applicationId, summary.discordUserId(), summary.minecraftName(),
-                        summary.minecraftUuid(), "Approved by " + approvalCount + " of " + staffIds.size() + " staff");
+                if (!applications.approve(applicationId, summary.discordUserId(), summary.minecraftName(),
+                        summary.minecraftUuid(),
+                        "Approved by " + approvalCount + " of " + staffIds.size() + " staff")) {
+                    disableApplicationButtons(event.getMessage());
+                    event.reply("This application is already decided.").setEphemeral(true).queue();
+                    return;
+                }
+                updateApplicationButtons(event.getMessage(), applicationId,
+                        approvalCount, rejectionCount, true);
                 broadcastWhitelistUpdate(new WhitelistEntry(
                         summary.minecraftUuid().toString(), summary.minecraftName(), true));
                 Member applicant = event.getGuild().getMemberById(summary.discordUserId());
@@ -394,9 +422,12 @@ public final class DiscordBot extends ListenerAdapter {
             } else if (ApplicationPolicy.impossible(approvalCount, rejectionCount, staffIds.size())) {
                 if (!applications.reject(applicationId,
                         "Application could no longer reach 70% approval")) {
+                    disableApplicationButtons(event.getMessage());
                     event.reply("This application is already decided.").setEphemeral(true).queue();
                     return;
                 }
+                updateApplicationButtons(event.getMessage(), applicationId,
+                        approvalCount, rejectionCount, true);
                 event.getGuild().ban(net.dv8tion.jda.api.entities.UserSnowflake.fromId(summary.discordUserId()), 0, TimeUnit.SECONDS)
                         .reason("Minecraft application could no longer reach 70% approval")
                         .queue();
@@ -404,6 +435,8 @@ public final class DiscordBot extends ListenerAdapter {
                         .setEphemeral(true)
                         .queue();
             } else {
+                updateApplicationButtons(event.getMessage(), applicationId,
+                        approvalCount, rejectionCount, false);
                 event.reply("Vote recorded: " + approvalCount + " approvals, " + required
                                 + " required.")
                         .setEphemeral(true)
@@ -412,6 +445,49 @@ public final class DiscordBot extends ListenerAdapter {
         } catch (Exception error) {
             LOG.error("Could not process application vote", error);
             event.reply("Vote processing failed.").setEphemeral(true).queue();
+        }
+    }
+
+    static List<Button> applicationVoteButtons(UUID applicationId, int approvalCount,
+                                               int rejectionCount, boolean disabled) {
+        Button approve = Button.success("application_approve:" + applicationId,
+                "Approve (" + approvalCount + ")");
+        Button reject = Button.danger("application_reject:" + applicationId,
+                "Reject (" + rejectionCount + ")");
+        return disabled
+                ? List.of(approve.asDisabled(), reject.asDisabled())
+                : List.of(approve, reject);
+    }
+
+    private void updateApplicationButtons(Message message, UUID applicationId, int approvalCount,
+                                          int rejectionCount, boolean disabled) {
+        message.editMessageComponents(ActionRow.of(applicationVoteButtons(
+                        applicationId, approvalCount, rejectionCount, disabled)))
+                .queue(null, error -> LOG.warn("Could not update vote buttons for application {}", applicationId, error));
+    }
+
+    private void disableApplicationButtons(Message message) {
+        List<Button> disabledButtons = message.getButtons().stream().map(Button::asDisabled).toList();
+        if (!disabledButtons.isEmpty()) {
+            message.editMessageComponents(ActionRow.of(disabledButtons))
+                    .queue(null, error -> LOG.warn("Could not disable application buttons on message {}",
+                            message.getId(), error));
+        }
+    }
+
+    void expireUndecidedApplications(net.dv8tion.jda.api.JDA jda) throws SQLException {
+        for (ApplicationRepository.ApplicationPost post : applications.expireUndecidedApplications()) {
+            TextChannel channel = jda.getTextChannelById(post.channelId());
+            if (channel == null) {
+                LOG.warn("Application channel {} for expired application {} was not found",
+                        post.channelId(), post.applicationId());
+                continue;
+            }
+            channel.retrieveMessageById(post.messageId()).queue(
+                    this::disableApplicationButtons,
+                    error -> LOG.warn("Could not retrieve expired application post {}",
+                            post.messageId(), error)
+            );
         }
     }
 

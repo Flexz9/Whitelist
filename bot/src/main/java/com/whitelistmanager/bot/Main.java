@@ -33,16 +33,6 @@ public final class Main {
         Database database = new Database(config.databaseUrl(), config.databaseUser(), config.databasePassword());
         database.migrate();
 
-        ApplicationRepository applications = new ApplicationRepository(database);
-        ScheduledExecutorService expiryScheduler = Executors.newSingleThreadScheduledExecutor();
-        expiryScheduler.scheduleWithFixedDelay(() -> {
-            try {
-                applications.expireUndecidedApplications();
-            } catch (SQLException error) {
-                LOG.error("Could not expire undecided applications", error);
-            }
-        }, 0, 1, TimeUnit.HOURS);
-
         DiscordBot discordBot = new DiscordBot(config, database);
         JDA jda = JDABuilder.createLight(config.discordToken(),
                         GatewayIntent.GUILD_MEMBERS,
@@ -52,6 +42,16 @@ public final class Main {
                 .setChunkingFilter(ChunkingFilter.ALL)
                 .addEventListeners(discordBot)
                 .build();
+        jda.awaitReady();
+
+        ScheduledExecutorService expiryScheduler = Executors.newSingleThreadScheduledExecutor();
+        expiryScheduler.scheduleWithFixedDelay(() -> {
+            try {
+                discordBot.expireUndecidedApplications(jda);
+            } catch (SQLException error) {
+                LOG.error("Could not expire undecided applications", error);
+            }
+        }, 0, 1, TimeUnit.HOURS);
 
         InstanceWebSocketServer webSocketServer = new InstanceWebSocketServer(config, database, jda);
         discordBot.setWebSocketServer(webSocketServer);

@@ -32,6 +32,21 @@ public final class ApplicationRepository {
         }
     }
 
+    public boolean isMinecraftUuidLinkedToAnotherUser(UUID minecraftUuid, String discordUserId)
+            throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT 1 FROM whitelist_links
+                     WHERE minecraft_uuid = ? AND discord_user_id <> ?
+                     """)) {
+            statement.setObject(1, minecraftUuid);
+            statement.setString(2, discordUserId);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        }
+    }
+
     public UUID submit(String discordUserId, String minecraftName, UUID minecraftUuid,
                        String answersJson, boolean deprecatedMigration) throws SQLException {
         UUID applicationId = UUID.randomUUID();
@@ -53,35 +68,40 @@ public final class ApplicationRepository {
         }
     }
 
-    public void approve(UUID applicationId, String discordUserId, String minecraftName,
-                        UUID minecraftUuid, String decisionReason) throws SQLException {
+    public boolean approve(UUID applicationId, String discordUserId, String minecraftName,
+                           UUID minecraftUuid, String decisionReason) throws SQLException {
         try (Connection connection = database.connection()) {
             connection.setAutoCommit(false);
             try (PreparedStatement application = connection.prepareStatement("""
                     UPDATE applications
                     SET status = 'approved', decided_at = NOW(), decision_reason = ?
                     WHERE id = ? AND status = 'open'
-                    """);
-                 PreparedStatement link = connection.prepareStatement("""
-                    INSERT INTO whitelist_links(
-                        discord_user_id, minecraft_uuid, minecraft_name, active, approved_at, updated_at
-                    ) VALUES (?, ?, ?, TRUE, NOW(), NOW())
-                    ON CONFLICT(discord_user_id) DO UPDATE SET
-                        minecraft_uuid = EXCLUDED.minecraft_uuid,
-                        minecraft_name = EXCLUDED.minecraft_name,
-                        active = TRUE,
-                        approved_at = NOW(),
-                        updated_at = NOW()
                     """)) {
                 application.setString(1, decisionReason);
                 application.setObject(2, applicationId);
-                application.executeUpdate();
+                if (application.executeUpdate() == 0) {
+                    connection.rollback();
+                    return false;
+                }
 
-                link.setString(1, discordUserId);
-                link.setObject(2, minecraftUuid);
-                link.setString(3, minecraftName);
-                link.executeUpdate();
+                try (PreparedStatement link = connection.prepareStatement("""
+                        INSERT INTO whitelist_links(
+                            discord_user_id, minecraft_uuid, minecraft_name, active, approved_at, updated_at
+                        ) VALUES (?, ?, ?, TRUE, NOW(), NOW())
+                        ON CONFLICT(discord_user_id) DO UPDATE SET
+                            minecraft_uuid = EXCLUDED.minecraft_uuid,
+                            minecraft_name = EXCLUDED.minecraft_name,
+                            active = TRUE,
+                            approved_at = NOW(),
+                            updated_at = NOW()
+                        """)) {
+                    link.setString(1, discordUserId);
+                    link.setObject(2, minecraftUuid);
+                    link.setString(3, minecraftName);
+                    link.executeUpdate();
+                }
                 connection.commit();
+                return true;
             } catch (SQLException error) {
                 connection.rollback();
                 throw error;
@@ -211,14 +231,56 @@ public final class ApplicationRepository {
         }
     }
 
-    public void expireUndecidedApplications() throws SQLException {
+    public List<ApplicationPost> expireUndecidedApplications() throws SQLException {
+        try (Connection connection = database.connection()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement select = connection.prepareStatement("""
+                    SELECT id, applications_channel_id, applications_message_id
+                    FROM applications
+                    WHERE status = 'open' AND expires_at <= NOW()
+                    FOR UPDATE
+                    """);
+                 ResultSet result = select.executeQuery();
+                 PreparedStatement expire = connection.prepareStatement("""
+                    UPDATE applications
+                    SET status = 'expired', decided_at = NOW(),
+                        decision_reason = 'No decision within 14 days'
+                    WHERE id = ? AND status = 'open'
+                    """)) {
+                List<ApplicationPost> expiredPosts = new ArrayList<>();
+                while (result.next()) {
+                    UUID applicationId = UUID.fromString(result.getString("id"));
+                    expire.setObject(1, applicationId);
+                    if (expire.executeUpdate() > 0) {
+                        String channelId = result.getString("applications_channel_id");
+                        String messageId = result.getString("applications_message_id");
+                        if (channelId != null && messageId != null) {
+                            expiredPosts.add(new ApplicationPost(applicationId, channelId, messageId));
+                        }
+                    }
+                }
+                connection.commit();
+                return expiredPosts;
+            } catch (SQLException error) {
+                connection.rollback();
+                throw error;
+            } finally {
+                connection.setAutoCommit(true);
+            }
+        }
+    }
+
+    public void setApplicationPostMessage(UUID applicationId, String channelId, String messageId)
+            throws SQLException {
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement("""
                      UPDATE applications
-                     SET status = 'expired', decided_at = NOW(),
-                         decision_reason = 'No decision within 14 days'
-                     WHERE status = 'open' AND expires_at <= NOW()
+                     SET applications_channel_id = ?, applications_message_id = ?
+                     WHERE id = ?
                      """)) {
+            statement.setString(1, channelId);
+            statement.setString(2, messageId);
+            statement.setObject(3, applicationId);
             statement.executeUpdate();
         }
     }
@@ -269,6 +331,9 @@ public final class ApplicationRepository {
 
     public record VoteSummary(String discordUserId, String minecraftName, UUID minecraftUuid,
                               Map<String, String> votes) {
+    }
+
+    public record ApplicationPost(UUID applicationId, String channelId, String messageId) {
     }
 
     public record WhitelistLink(String discordUserId, WhitelistEntry entry, boolean staffRevoked) {
