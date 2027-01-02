@@ -1,6 +1,7 @@
 package com.whitelistmanager.bot;
 
 import com.whitelistmanager.shared.WhitelistEntry;
+import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
@@ -10,7 +11,6 @@ import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberRemoveEvent;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberRoleAddEvent;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberRoleRemoveEvent;
-import net.dv8tion.jda.api.events.guild.member.GuildMemberUpdateEvent;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberJoinEvent;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
 import net.dv8tion.jda.api.events.message.react.MessageReactionAddEvent;
@@ -70,6 +70,7 @@ public final class DiscordBot extends ListenerAdapter {
         ).queue();
 
         updateConnectedChatPermissions(event);
+        reconcileWhitelistLinks(event);
 
         if (config.entryChannelId() == null || config.entryChannelId().isBlank()) {
             LOG.warn("APPLICATION_ENTRY_CHANNEL_ID is not configured");
@@ -526,10 +527,12 @@ public final class DiscordBot extends ListenerAdapter {
     @Override
     public void onGuildMemberJoin(@NotNull GuildMemberJoinEvent event) {
         try {
-            applications.setWhitelistLinkActive(event.getMember().getId(), true);
-            var link = applications.getWhitelistLink(event.getMember().getId())
-                    .filter(WhitelistEntry::active);
-            link.ifPresent(this::broadcastWhitelistUpdate);
+            String discordUserId = event.getMember().getId();
+            boolean changed = applications.restoreWhitelistLinkOnJoin(discordUserId);
+            var link = applications.getWhitelistLink(discordUserId).filter(WhitelistEntry::active);
+            if (changed) {
+                link.ifPresent(this::broadcastWhitelistUpdate);
+            }
             if (link.isPresent()) {
                 var whitelistRole = event.getGuild().getRoleById(config.whitelistRoleId());
                 if (whitelistRole != null) {
@@ -546,28 +549,25 @@ public final class DiscordBot extends ListenerAdapter {
 
     @Override
     public void onGuildMemberRemove(@NotNull GuildMemberRemoveEvent event) {
-        setWhitelistLinkState(event.getUser().getId(), false);
-    }
-
-    @Override
-    public void onGuildMemberUpdate(@NotNull GuildMemberUpdateEvent event) {
-        if (event.getMember().getRoles().stream()
-                .anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
-            setWhitelistLinkState(event.getMember().getId(), true);
+        try {
+            applications.closeOpenApplications(event.getUser().getId());
+        } catch (SQLException error) {
+            LOG.error("Could not close open applications for departing member {}", event.getUser().getId(), error);
         }
+        setWhitelistLinkState(event.getUser().getId(), false);
     }
 
     @Override
     public void onGuildMemberRoleAdd(@NotNull GuildMemberRoleAddEvent event) {
         if (event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
-            setWhitelistLinkState(event.getMember().getId(), true);
+            setWhitelistLinkRoleAdded(event.getMember().getId());
         }
     }
 
     @Override
     public void onGuildMemberRoleRemove(@NotNull GuildMemberRoleRemoveEvent event) {
         if (event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
-            setWhitelistLinkState(event.getMember().getId(), false);
+            setWhitelistLinkRevoked(event.getMember().getId());
             setConnectedChatRole(event.getMember(), false);
         }
     }
@@ -580,6 +580,84 @@ public final class DiscordBot extends ListenerAdapter {
             }
         } catch (SQLException error) {
             LOG.error("Could not update whitelist link state for member {}", discordUserId, error);
+        }
+    }
+
+    private void setWhitelistLinkRoleAdded(String discordUserId) {
+        try {
+            if (applications.restoreWhitelistLink(discordUserId)) {
+                applications.getWhitelistLink(discordUserId)
+                        .ifPresent(entry -> broadcastWhitelistUpdate(entry, true));
+            }
+        } catch (SQLException error) {
+            LOG.error("Could not restore whitelist link for member {}", discordUserId, error);
+        }
+    }
+
+    private void setWhitelistLinkRevoked(String discordUserId) {
+        try {
+            if (applications.revokeWhitelistLink(discordUserId)) {
+                applications.getWhitelistLink(discordUserId)
+                        .ifPresent(entry -> broadcastWhitelistUpdate(entry, false));
+            }
+        } catch (SQLException error) {
+            LOG.error("Could not revoke whitelist link for member {}", discordUserId, error);
+        }
+    }
+
+    private void reconcileWhitelistLinks(ReadyEvent event) {
+        String guildId = config.discordGuildId();
+        if (guildId == null || guildId.isBlank()) {
+            List<Guild> guilds = event.getJDA().getGuilds();
+            if (guilds.size() != 1) {
+                LOG.error("DISCORD_GUILD_ID must be configured to reconcile whitelist links at startup");
+                return;
+            }
+            reconcileWhitelistLinks(guilds.getFirst());
+            return;
+        }
+
+        Guild guild = event.getJDA().getGuildById(guildId);
+        if (guild == null) {
+            LOG.error("Configured Discord guild {} was not found; whitelist links were not reconciled", guildId);
+            return;
+        }
+        reconcileWhitelistLinks(guild);
+    }
+
+    private void reconcileWhitelistLinks(Guild guild) {
+        if (config.whitelistRoleId() == null || config.whitelistRoleId().isBlank()) {
+            LOG.error("WHITELIST_ROLE_ID is not configured; whitelist links were not reconciled");
+            return;
+        }
+        if (guild.getRoleById(config.whitelistRoleId()) == null) {
+            LOG.error("Whitelist role {} was not found in guild {}; whitelist links were not reconciled",
+                    config.whitelistRoleId(), guild.getId());
+            return;
+        }
+
+        try {
+            for (ApplicationRepository.WhitelistLink link : applications.getWhitelistLinks()) {
+                Member member = guild.getMemberById(link.discordUserId());
+                if (member == null) {
+                    if (applications.setWhitelistLinkActive(link.discordUserId(), false)) {
+                        broadcastWhitelistUpdate(link.entry(), false);
+                    }
+                    continue;
+                }
+
+                boolean hasWhitelistRole = member.getRoles().stream()
+                        .anyMatch(role -> role.getId().equals(config.whitelistRoleId()));
+                boolean changed = hasWhitelistRole
+                        ? applications.restoreWhitelistLink(link.discordUserId())
+                        : applications.revokeWhitelistLink(link.discordUserId());
+                if (changed) {
+                    applications.getWhitelistLink(link.discordUserId())
+                            .ifPresent(entry -> broadcastWhitelistUpdate(entry, hasWhitelistRole));
+                }
+            }
+        } catch (SQLException error) {
+            LOG.error("Could not reconcile whitelist links with guild {}", guild.getId(), error);
         }
     }
 

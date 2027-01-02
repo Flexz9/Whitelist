@@ -7,7 +7,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -116,6 +118,65 @@ public final class ApplicationRepository {
         }
     }
 
+    public boolean revokeWhitelistLink(String discordUserId) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE whitelist_links
+                     SET active = FALSE, staff_revoked = TRUE, updated_at = NOW()
+                     WHERE discord_user_id = ? AND (active <> FALSE OR staff_revoked <> TRUE)
+                     """)) {
+            statement.setString(1, discordUserId);
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    public boolean restoreWhitelistLink(String discordUserId) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE whitelist_links
+                     SET active = TRUE, staff_revoked = FALSE, updated_at = NOW()
+                     WHERE discord_user_id = ? AND (active <> TRUE OR staff_revoked <> FALSE)
+                     """)) {
+            statement.setString(1, discordUserId);
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    public boolean restoreWhitelistLinkOnJoin(String discordUserId) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE whitelist_links
+                     SET active = TRUE, updated_at = NOW()
+                     WHERE discord_user_id = ? AND staff_revoked = FALSE AND active <> TRUE
+                     """)) {
+            statement.setString(1, discordUserId);
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    public List<WhitelistLink> getWhitelistLinks() throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT discord_user_id, minecraft_uuid, minecraft_name, active, staff_revoked
+                     FROM whitelist_links
+                     """);
+             ResultSet result = statement.executeQuery()) {
+            List<WhitelistLink> links = new ArrayList<>();
+            while (result.next()) {
+                links.add(new WhitelistLink(
+                        result.getString("discord_user_id"),
+                        new WhitelistEntry(
+                                result.getString("minecraft_uuid"),
+                                result.getString("minecraft_name"),
+                                result.getBoolean("active")
+                        ),
+                        result.getBoolean("staff_revoked")
+                ));
+            }
+            return links;
+        }
+    }
+
     public Optional<WhitelistEntry> getWhitelistLink(String discordUserId) throws SQLException {
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement("""
@@ -134,6 +195,19 @@ public final class ApplicationRepository {
                         result.getBoolean("active")
                 ));
             }
+        }
+    }
+
+    public int closeOpenApplications(String discordUserId) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE applications
+                     SET status = 'closed', decided_at = NOW(),
+                         decision_reason = 'Applicant left the Discord server'
+                     WHERE discord_user_id = ? AND status = 'open'
+                     """)) {
+            statement.setString(1, discordUserId);
+            return statement.executeUpdate();
         }
     }
 
@@ -195,5 +269,8 @@ public final class ApplicationRepository {
 
     public record VoteSummary(String discordUserId, String minecraftName, UUID minecraftUuid,
                               Map<String, String> votes) {
+    }
+
+    public record WhitelistLink(String discordUserId, WhitelistEntry entry, boolean staffRevoked) {
     }
 }
