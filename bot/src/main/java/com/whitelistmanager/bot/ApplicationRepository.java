@@ -209,6 +209,22 @@ public final class ApplicationRepository {
         });
     }
 
+    public List<WhitelistEntry> getActiveWhitelistEntries() throws SQLException {
+        return database.query(
+                "SELECT minecraft_uuid, minecraft_name FROM whitelist_links WHERE active = TRUE",
+                result -> {
+                    List<WhitelistEntry> entries = new ArrayList<>();
+                    while (result.next()) {
+                        entries.add(new WhitelistEntry(
+                                result.getString("minecraft_uuid"),
+                                result.getString("minecraft_name"),
+                                true
+                        ));
+                    }
+                    return entries;
+                });
+    }
+
     public Optional<WhitelistEntry> getWhitelistLink(String discordUserId) throws SQLException {
         return database.query("""
                      SELECT minecraft_uuid, minecraft_name, active

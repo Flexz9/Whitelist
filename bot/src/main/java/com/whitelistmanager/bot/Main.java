@@ -33,28 +33,36 @@ public final class Main {
         Database database = new Database(config.databaseUrl(), config.databaseUser(), config.databasePassword());
         database.migrate();
 
-        DiscordBot discordBot = new DiscordBot(config, database);
+        WhitelistUpdateBroadcaster broadcasts = new WhitelistUpdateBroadcaster();
+        EntryChannelListener entryChannelListener = new EntryChannelListener(config, database);
+        ApplicationVotingListener applicationVotingListener =
+                new ApplicationVotingListener(config, database, broadcasts);
+        InstanceCommandListener instanceCommandListener = new InstanceCommandListener(config, database);
+        MembershipListener membershipListener = new MembershipListener(config, database, broadcasts);
+        DiscordBot discordBot = new DiscordBot(entryChannelListener, membershipListener);
         JDA jda = JDABuilder.createLight(config.discordToken(),
                         GatewayIntent.GUILD_MEMBERS,
                         GatewayIntent.GUILD_MESSAGES,
                         GatewayIntent.GUILD_MESSAGE_REACTIONS)
                 .setMemberCachePolicy(MemberCachePolicy.ALL)
                 .setChunkingFilter(ChunkingFilter.ALL)
-                .addEventListeners(discordBot)
+                .addEventListeners(discordBot, entryChannelListener, applicationVotingListener,
+                        instanceCommandListener, membershipListener)
                 .build();
         jda.awaitReady();
 
         ScheduledExecutorService expiryScheduler = Executors.newSingleThreadScheduledExecutor();
         expiryScheduler.scheduleWithFixedDelay(() -> {
             try {
-                discordBot.expireUndecidedApplications(jda);
+                applicationVotingListener.expireUndecidedApplications(jda);
             } catch (SQLException error) {
                 LOG.error("Could not expire undecided applications", error);
             }
         }, 0, 1, TimeUnit.HOURS);
 
         InstanceWebSocketServer webSocketServer = new InstanceWebSocketServer(config, database, jda);
-        discordBot.setWebSocketServer(webSocketServer);
+        instanceCommandListener.setWebSocketServer(webSocketServer);
+        broadcasts.setWebSocketServer(webSocketServer);
         webSocketServer.start();
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {

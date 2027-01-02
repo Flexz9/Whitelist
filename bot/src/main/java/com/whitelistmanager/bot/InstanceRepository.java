@@ -1,11 +1,15 @@
 package com.whitelistmanager.bot;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -101,6 +105,68 @@ public final class InstanceRepository {
             }
             return channelIds;
         });
+    }
+
+    public UUID authenticateToken(String token) throws SQLException {
+        String hash = hashToken(token);
+        return database.query(
+                "SELECT id FROM minecraft_instances WHERE token_hash = ?",
+                statement -> statement.setString(1, hash),
+                result -> result.next() ? result.getObject("id", UUID.class) : null
+        );
+    }
+
+    public void setOnline(UUID instanceId, boolean online) throws SQLException {
+        database.update("""
+                     UPDATE minecraft_instances
+                     SET online = ?, last_seen_at = NOW()
+                     WHERE id = ?
+                     """, statement -> {
+            statement.setBoolean(1, online);
+            statement.setObject(2, instanceId);
+        });
+    }
+
+    public String getGeneralChannelId(UUID instanceId) throws SQLException {
+        return database.query(
+                "SELECT general_channel_id FROM minecraft_instances WHERE id = ?",
+                statement -> statement.setObject(1, instanceId),
+                result -> result.next() ? result.getString("general_channel_id") : null
+        );
+    }
+
+    public void insertInteractionLogs(UUID instanceId, JsonNode logs) throws SQLException {
+        if (!logs.isArray()) {
+            return;
+        }
+        try (Connection db = database.connection();
+             PreparedStatement statement = db.prepareStatement("""
+                     INSERT INTO interaction_logs(
+                         instance_id, minecraft_uuid, minecraft_name, action, dimension,
+                         x, y, z, target, occurred_at
+                     ) VALUES (?, ?::uuid, ?, ?, ?, ?, ?, ?, ?, ?)
+                     """)) {
+            for (JsonNode log : logs) {
+                String uuid = log.path("minecraftUuid").asText(null);
+                statement.setObject(1, instanceId);
+                if (uuid == null || uuid.isBlank()) {
+                    statement.setObject(2, null);
+                } else {
+                    statement.setObject(2, UUID.fromString(uuid));
+                }
+                statement.setString(3, log.path("minecraftName").asText(null));
+                statement.setString(4, log.path("action").asText());
+                statement.setString(5, log.path("dimension").asText(null));
+                statement.setDouble(6, log.path("x").asDouble());
+                statement.setDouble(7, log.path("y").asDouble());
+                statement.setDouble(8, log.path("z").asDouble());
+                statement.setString(9, log.path("target").asText(null));
+                statement.setTimestamp(10, Timestamp.from(
+                        Instant.ofEpochMilli(log.path("occurredAtEpochMillis").asLong())));
+                statement.addBatch();
+            }
+            statement.executeBatch();
+        }
     }
 
     public String generateToken() {

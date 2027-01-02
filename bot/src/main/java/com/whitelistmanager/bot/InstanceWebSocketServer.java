@@ -16,13 +16,7 @@ import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
-import java.time.Instant;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,20 +25,18 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class InstanceWebSocketServer extends WebSocketServer {
     private static final Logger LOG = LoggerFactory.getLogger(InstanceWebSocketServer.class);
 
-    private final BotConfig config;
-    private final Database database;
     private final JDA jda;
     private final ObjectMapper mapper = new ObjectMapper()
             .setSerializationInclusion(JsonInclude.Include.NON_NULL);
     private final Map<WebSocket, UUID> connections = new ConcurrentHashMap<>();
     private final InstanceRepository instances;
+    private final ApplicationRepository applications;
 
     public InstanceWebSocketServer(BotConfig config, Database database, JDA jda) {
         super(new InetSocketAddress(config.websocketPort()));
-        this.config = config;
-        this.database = database;
         this.jda = jda;
         this.instances = new InstanceRepository(database);
+        this.applications = new ApplicationRepository(database);
         setConnectionLostTimeout(30);
     }
 
@@ -67,13 +59,8 @@ public final class InstanceWebSocketServer extends WebSocketServer {
     }
 
     private UUID authenticate(String token) {
-        String hash = instances.hashToken(token);
         try {
-            return database.query(
-                    "SELECT id FROM minecraft_instances WHERE token_hash = ?",
-                    statement -> statement.setString(1, hash),
-                    result -> result.next() ? result.getObject("id", UUID.class) : null
-            );
+            return instances.authenticateToken(token);
         } catch (SQLException error) {
             throw new IllegalStateException("Could not authenticate instance", error);
         }
@@ -81,14 +68,7 @@ public final class InstanceWebSocketServer extends WebSocketServer {
 
     private void markOnline(UUID instanceId, boolean online) {
         try {
-            database.update("""
-                     UPDATE minecraft_instances
-                     SET online = ?, last_seen_at = NOW()
-                     WHERE id = ?
-                     """, statement -> {
-                statement.setBoolean(1, online);
-                statement.setObject(2, instanceId);
-            });
+            instances.setOnline(instanceId, online);
         } catch (SQLException error) {
             throw new IllegalStateException("Could not update instance state", error);
         }
@@ -96,19 +76,7 @@ public final class InstanceWebSocketServer extends WebSocketServer {
 
     private void sendFullWhitelist(WebSocket connection, UUID instanceId) {
         try {
-            List<WhitelistEntry> entries = database.query(
-                    "SELECT minecraft_uuid, minecraft_name FROM whitelist_links WHERE active = TRUE",
-                    result -> {
-                        var activeEntries = new java.util.ArrayList<WhitelistEntry>();
-                        while (result.next()) {
-                            activeEntries.add(new WhitelistEntry(
-                                    result.getString("minecraft_uuid"),
-                                    result.getString("minecraft_name"),
-                                    true
-                            ));
-                        }
-                        return activeEntries;
-                    });
+            List<WhitelistEntry> entries = applications.getActiveWhitelistEntries();
             connection.send(mapper.writeValueAsString(new ProtocolMessage(
                     "whitelist_full_sync",
                     instanceId.toString(),
@@ -140,7 +108,7 @@ public final class InstanceWebSocketServer extends WebSocketServer {
             if ("chat".equals(type)) {
                 relayChat(instanceId, root.path("payload").path("content").asText());
             } else if ("interaction_log_batch".equals(type)) {
-                insertInteractionLogs(instanceId, root.path("payload").path("logs"));
+                instances.insertInteractionLogs(instanceId, root.path("payload").path("logs"));
             }
         } catch (Exception error) {
             connection.send("{\"type\":\"error\",\"payload\":{\"message\":\"Invalid message\"}}");
@@ -154,11 +122,7 @@ public final class InstanceWebSocketServer extends WebSocketServer {
 
     private void relayChat(UUID instanceId, String content) {
         try {
-            String channelId = database.query(
-                    "SELECT general_channel_id FROM minecraft_instances WHERE id = ?",
-                    statement -> statement.setObject(1, instanceId),
-                    result -> result.next() ? result.getString("general_channel_id") : null
-            );
+            String channelId = instances.getGeneralChannelId(instanceId);
             if (channelId != null) {
                 jda.getTextChannelById(channelId).sendMessage(chatMessageData(content)).queue();
             }
@@ -172,40 +136,6 @@ public final class InstanceWebSocketServer extends WebSocketServer {
                 .setContent(content)
                 .setAllowedMentions(List.of())
                 .build();
-    }
-
-    private void insertInteractionLogs(UUID instanceId, JsonNode logs) throws SQLException {
-        if (!logs.isArray()) {
-            return;
-        }
-        try (Connection db = database.connection();
-             PreparedStatement statement = db.prepareStatement("""
-                     INSERT INTO interaction_logs(
-                         instance_id, minecraft_uuid, minecraft_name, action, dimension,
-                         x, y, z, target, occurred_at
-                     ) VALUES (?, ?::uuid, ?, ?, ?, ?, ?, ?, ?, ?)
-                     """)) {
-            for (JsonNode log : logs) {
-                String uuid = log.path("minecraftUuid").asText(null);
-                statement.setObject(1, instanceId);
-                if (uuid == null || uuid.isBlank()) {
-                    statement.setObject(2, null);
-                } else {
-                    statement.setObject(2, UUID.fromString(uuid));
-                }
-                statement.setString(3, log.path("minecraftName").asText(null));
-                statement.setString(4, log.path("action").asText());
-                statement.setString(5, log.path("dimension").asText(null));
-                statement.setDouble(6, log.path("x").asDouble());
-                statement.setDouble(7, log.path("y").asDouble());
-                statement.setDouble(8, log.path("z").asDouble());
-                statement.setString(9, log.path("target").asText(null));
-                statement.setTimestamp(10, Timestamp.from(
-                        Instant.ofEpochMilli(log.path("occurredAtEpochMillis").asLong())));
-                statement.addBatch();
-            }
-            statement.executeBatch();
-        }
     }
 
     public void broadcast(String message) {
