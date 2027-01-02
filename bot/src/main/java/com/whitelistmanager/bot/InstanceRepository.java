@@ -6,7 +6,9 @@ import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -89,6 +91,22 @@ public final class InstanceRepository {
             statement.setObject(5, id);
             statement.executeUpdate();
         }
+    }
+
+    public List<String> getConnectedChannelIds() throws SQLException {
+        List<String> channelIds = new ArrayList<>();
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT connected_channel_id
+                     FROM minecraft_instances
+                     WHERE connected_channel_id IS NOT NULL
+                     """);
+             var result = statement.executeQuery()) {
+            while (result.next()) {
+                channelIds.add(result.getString("connected_channel_id"));
+            }
+        }
+        return channelIds;
     }
 
     public String generateToken() {

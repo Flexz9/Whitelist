@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,7 +31,8 @@ class InstanceRepositoryTest {
                     CREATE TABLE minecraft_instances (
                         id UUID PRIMARY KEY,
                         name VARCHAR(128) NOT NULL UNIQUE,
-                        token_hash VARCHAR(128) NOT NULL
+                        token_hash VARCHAR(128) NOT NULL,
+                        connected_channel_id VARCHAR(128)
                     )
                     """);
         }
@@ -61,6 +63,22 @@ class InstanceRepositoryTest {
     @Test
     void renewTokenReturnsEmptyForUnknownInstance() throws SQLException {
         assertTrue(instances.renewToken("missing").isEmpty());
+    }
+
+    @Test
+    void getConnectedChannelIdsReturnsOnlyConfiguredChannels() throws SQLException {
+        insertInstance(UUID.randomUUID(), "survival", instances.hashToken("token"));
+        insertInstance(UUID.randomUUID(), "without-channel", instances.hashToken("token"));
+        try (var connection = database.connection();
+             var statement = connection.prepareStatement("""
+                     UPDATE minecraft_instances SET connected_channel_id = ? WHERE name = ?
+                     """)) {
+            statement.setString(1, "connected-channel");
+            statement.setString(2, "survival");
+            statement.executeUpdate();
+        }
+
+        assertEquals(List.of("connected-channel"), instances.getConnectedChannelIds());
     }
 
     private void insertInstance(UUID id, String name, String tokenHash) throws SQLException {

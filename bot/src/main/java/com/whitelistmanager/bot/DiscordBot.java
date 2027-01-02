@@ -30,6 +30,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.UUID;
@@ -67,6 +68,8 @@ public final class DiscordBot extends ListenerAdapter {
                         .addOption(OptionType.STRING, "name", "Instance name", true)
         ).queue();
 
+        updateConnectedChatPermissions(event);
+
         if (config.entryChannelId() == null || config.entryChannelId().isBlank()) {
             LOG.warn("APPLICATION_ENTRY_CHANNEL_ID is not configured");
             return;
@@ -100,6 +103,67 @@ public final class DiscordBot extends ListenerAdapter {
                 );
             }
         });
+    }
+
+    private void updateConnectedChatPermissions(ReadyEvent event) {
+        if (config.connectedChatRoleId() == null || config.connectedChatRoleId().isBlank()) {
+            LOG.error("CONNECTED_CHAT_ROLE_ID is not configured; connected-chat channels were not updated");
+            return;
+        }
+        if (config.whitelistRoleId() == null || config.whitelistRoleId().isBlank()) {
+            LOG.error("WHITELIST_ROLE_ID is not configured; connected-chat channels were not updated");
+            return;
+        }
+
+        try {
+            for (String channelId : instances.getConnectedChannelIds()) {
+                TextChannel channel = event.getJDA().getTextChannelById(channelId);
+                if (channel == null) {
+                    LOG.warn("Connected-chat channel {} was not found", channelId);
+                    continue;
+                }
+                applyConnectedChatPermissions(channel);
+            }
+        } catch (SQLException error) {
+            LOG.error("Could not load connected-chat channels for permission updates", error);
+        }
+    }
+
+    private void applyConnectedChatPermissions(TextChannel channel) {
+        var guild = channel.getGuild();
+        var connectedChatRole = guild.getRoleById(config.connectedChatRoleId());
+        var whitelistRole = guild.getRoleById(config.whitelistRoleId());
+        if (connectedChatRole == null) {
+            LOG.error("Connected chat role {} was not found in guild {}",
+                    config.connectedChatRoleId(), guild.getId());
+            return;
+        }
+        if (whitelistRole == null) {
+            LOG.error("Whitelist role {} was not found in guild {}", config.whitelistRoleId(), guild.getId());
+            return;
+        }
+
+        List<Permission> channelPermissions = List.of(
+                Permission.VIEW_CHANNEL,
+                Permission.MESSAGE_SEND,
+                Permission.MESSAGE_HISTORY
+        );
+        channel.upsertPermissionOverride(guild.getPublicRole())
+                .setPermissions(List.of(), List.of(Permission.VIEW_CHANNEL))
+                .queue(null, error -> LOG.error("Could not restrict connected-chat channel {} for everyone",
+                        channel.getId(), error));
+        channel.upsertPermissionOverride(whitelistRole)
+                .setPermissions(List.of(), List.of(Permission.VIEW_CHANNEL))
+                .queue(null, error -> LOG.error("Could not restrict connected-chat channel {} for whitelist role",
+                        channel.getId(), error));
+        channel.upsertPermissionOverride(connectedChatRole)
+                .setPermissions(channelPermissions, List.of())
+                .queue(null, error -> LOG.error("Could not grant connected-chat access to role {} in channel {}",
+                        connectedChatRole.getId(), channel.getId(), error));
+        channel.upsertPermissionOverride(guild.getSelfMember())
+                .setPermissions(channelPermissions, List.of())
+                .queue(null, error -> LOG.error("Could not grant the bot access to connected-chat channel {}",
+                        channel.getId(), error));
     }
 
     @Override
@@ -158,7 +222,7 @@ public final class DiscordBot extends ListenerAdapter {
     }
 
     private void setConnectedChatRole(Member member, boolean enabled) {
-        if (member == null) {
+        if (member == null || config.connectedChatRoleId() == null || config.connectedChatRoleId().isBlank()) {
             return;
         }
         net.dv8tion.jda.api.entities.Role role = member.getGuild().getRoleById(config.connectedChatRoleId());
@@ -373,6 +437,10 @@ public final class DiscordBot extends ListenerAdapter {
             if (whitelistRole == null) {
                 throw new IllegalStateException("Configured whitelist role was not found");
             }
+            var connectedChatRole = guild.getRoleById(config.connectedChatRoleId());
+            if (connectedChatRole == null) {
+                throw new IllegalStateException("Configured connected chat role was not found");
+            }
 
             InstanceRepository.CreatedInstance instance = instances.create(name, ip, port, modpack);
             var category = guild.createCategory(name).complete();
@@ -380,7 +448,12 @@ public final class DiscordBot extends ListenerAdapter {
             var info = category.createTextChannel("info").complete();
             var connected = category.createTextChannel("connected-chat")
                     .addPermissionOverride(guild.getPublicRole(), null, java.util.List.of(Permission.VIEW_CHANNEL))
-                    .addPermissionOverride(whitelistRole,
+                    .addPermissionOverride(whitelistRole, java.util.List.of(),
+                            java.util.List.of(Permission.VIEW_CHANNEL))
+                    .addPermissionOverride(connectedChatRole,
+                            java.util.List.of(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND, Permission.MESSAGE_HISTORY),
+                            null)
+                    .addPermissionOverride(guild.getSelfMember(),
                             java.util.List.of(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND, Permission.MESSAGE_HISTORY),
                             null)
                     .complete();
@@ -487,6 +560,7 @@ public final class DiscordBot extends ListenerAdapter {
     public void onGuildMemberRoleRemove(@NotNull GuildMemberRoleRemoveEvent event) {
         if (event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
             setWhitelistLinkState(event.getMember().getId(), false);
+            setConnectedChatRole(event.getMember(), false);
         }
     }
 
