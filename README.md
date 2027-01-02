@@ -87,6 +87,8 @@ On startup, the bot applies pending migrations and listens for Minecraft instanc
 gradle :bot:run --args='--migrate-only'
 ```
 
+The project uses a single initial schema migration. Existing development databases created with the earlier migrations must be recreated before running the bot.
+
 Stop the database service with `docker compose down`. The database data is stored in the Compose volume and is retained when the service is stopped.
 
 ## Build and test

@@ -232,12 +232,6 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     }
 
     @Override
-    public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
-        webSocket.request(1);
-        return webSocket.sendPong(message);
-    }
-
-    @Override
     public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
         if (socket == webSocket) {
             outstandingPingNanos = 0;

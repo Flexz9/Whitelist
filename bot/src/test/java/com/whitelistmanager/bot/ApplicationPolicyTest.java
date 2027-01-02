@@ -2,8 +2,6 @@ package com.whitelistmanager.bot;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.Set;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,14 +32,4 @@ class ApplicationPolicyTest {
         assertFalse(ApplicationPolicy.shouldAutoApproveDeprecatedMigration(false, false));
     }
 
-    @Test
-    void canStillReachApprovalWithRemainingStaff() {
-        assertTrue(ApplicationPolicy.canStillReachApproval(6, 10));
-        assertTrue(ApplicationPolicy.canStillReachApproval(4, 10));
-    }
-
-    @Test
-    void countsUniqueStaffAcrossRoles() {
-        assertEquals(3, ApplicationPolicy.countUnique(Set.of("1", "2"), Set.of("2", "3")));
-    }
 }

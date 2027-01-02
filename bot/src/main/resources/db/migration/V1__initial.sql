@@ -1,19 +1,3 @@
-CREATE TABLE bot_config (
-    key TEXT PRIMARY KEY,
-    value JSONB NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE discord_members (
-    discord_user_id TEXT PRIMARY KEY,
-    minecraft_uuid UUID,
-    minecraft_name TEXT,
-    whitelist_state TEXT NOT NULL DEFAULT 'inactive',
-    joined_at TIMESTAMPTZ,
-    left_at TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 CREATE TABLE minecraft_instances (
     id UUID PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -39,6 +23,8 @@ CREATE TABLE applications (
     status TEXT NOT NULL,
     deprecated_migration BOOLEAN NOT NULL DEFAULT FALSE,
     staff_votes JSONB NOT NULL DEFAULT '{}'::jsonb,
+    applications_channel_id TEXT,
+    applications_message_id TEXT,
     submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     decided_at TIMESTAMPTZ,
     expires_at TIMESTAMPTZ NOT NULL,
@@ -54,6 +40,7 @@ CREATE TABLE whitelist_links (
     minecraft_uuid UUID NOT NULL UNIQUE,
     minecraft_name TEXT NOT NULL,
     active BOOLEAN NOT NULL DEFAULT TRUE,
+    staff_revoked BOOLEAN NOT NULL DEFAULT FALSE,
     approved_at TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -76,3 +63,14 @@ CREATE TABLE interaction_logs (
 
 CREATE INDEX interaction_logs_query_idx
     ON interaction_logs(instance_id, minecraft_uuid, action, occurred_at DESC);
+
+CREATE TABLE moderation_actions (
+    id UUID PRIMARY KEY,
+    discord_user_id TEXT NOT NULL,
+    guild_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    success BOOLEAN NOT NULL,
+    detail TEXT,
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
