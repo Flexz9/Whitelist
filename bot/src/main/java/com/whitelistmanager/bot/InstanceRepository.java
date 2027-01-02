@@ -24,19 +24,17 @@ public final class InstanceRepository {
         UUID id = UUID.randomUUID();
         String token = generateToken();
 
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        database.update("""
                      INSERT INTO minecraft_instances(id, name, ip, port, modpack, token_hash)
                      VALUES (?, ?, ?, ?, ?, ?)
-                     """)) {
+                     """, statement -> {
             statement.setObject(1, id);
             statement.setString(2, name);
             statement.setString(3, ip);
             statement.setInt(4, port);
             statement.setString(5, modpack);
             statement.setString(6, hashToken(token));
-            statement.executeUpdate();
-        }
+        });
         return new CreatedInstance(id, token);
     }
 
@@ -78,35 +76,31 @@ public final class InstanceRepository {
 
     public void updateDiscordChannels(UUID id, String categoryId, String generalId, String infoId,
                                       String connectedId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        database.update("""
                      UPDATE minecraft_instances
                      SET category_id = ?, general_channel_id = ?, info_channel_id = ?, connected_channel_id = ?
                      WHERE id = ?
-                     """)) {
+                     """, statement -> {
             statement.setString(1, categoryId);
             statement.setString(2, generalId);
             statement.setString(3, infoId);
             statement.setString(4, connectedId);
             statement.setObject(5, id);
-            statement.executeUpdate();
-        }
+        });
     }
 
     public List<String> getConnectedChannelIds() throws SQLException {
-        List<String> channelIds = new ArrayList<>();
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.query("""
                      SELECT connected_channel_id
                      FROM minecraft_instances
                      WHERE connected_channel_id IS NOT NULL
-                     """);
-             var result = statement.executeQuery()) {
+                     """, result -> {
+            List<String> channelIds = new ArrayList<>();
             while (result.next()) {
                 channelIds.add(result.getString("connected_channel_id"));
             }
-        }
-        return channelIds;
+            return channelIds;
+        });
     }
 
     public String generateToken() {

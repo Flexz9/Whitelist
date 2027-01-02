@@ -1,7 +1,9 @@
 package com.whitelistmanager.bot;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.whitelistmanager.shared.ProtocolMessage;
 import com.whitelistmanager.shared.WhitelistEntry;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.utils.messages.MessageCreateBuilder;
@@ -32,7 +34,8 @@ public final class InstanceWebSocketServer extends WebSocketServer {
     private final BotConfig config;
     private final Database database;
     private final JDA jda;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new ObjectMapper()
+            .setSerializationInclusion(JsonInclude.Include.NON_NULL);
     private final Map<WebSocket, UUID> connections = new ConcurrentHashMap<>();
     private final InstanceRepository instances;
 
@@ -65,52 +68,52 @@ public final class InstanceWebSocketServer extends WebSocketServer {
 
     private UUID authenticate(String token) {
         String hash = instances.hashToken(token);
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT id FROM minecraft_instances WHERE token_hash = ?")) {
-            statement.setString(1, hash);
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next() ? result.getObject("id", UUID.class) : null;
-            }
+        try {
+            return database.query(
+                    "SELECT id FROM minecraft_instances WHERE token_hash = ?",
+                    statement -> statement.setString(1, hash),
+                    result -> result.next() ? result.getObject("id", UUID.class) : null
+            );
         } catch (SQLException error) {
             throw new IllegalStateException("Could not authenticate instance", error);
         }
     }
 
     private void markOnline(UUID instanceId, boolean online) {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        try {
+            database.update("""
                      UPDATE minecraft_instances
                      SET online = ?, last_seen_at = NOW()
                      WHERE id = ?
-                     """)) {
-            statement.setBoolean(1, online);
-            statement.setObject(2, instanceId);
-            statement.executeUpdate();
+                     """, statement -> {
+                statement.setBoolean(1, online);
+                statement.setObject(2, instanceId);
+            });
         } catch (SQLException error) {
             throw new IllegalStateException("Could not update instance state", error);
         }
     }
 
     private void sendFullWhitelist(WebSocket connection, UUID instanceId) {
-        try (Connection db = database.connection();
-             PreparedStatement statement = db.prepareStatement(
-                     "SELECT minecraft_uuid, minecraft_name FROM whitelist_links WHERE active = TRUE")) {
-            try (ResultSet result = statement.executeQuery()) {
-                var entries = new java.util.ArrayList<Map<String, Object>>();
-                while (result.next()) {
-                    entries.add(Map.of(
-                            "minecraftUuid", result.getString("minecraft_uuid"),
-                            "minecraftName", result.getString("minecraft_name"),
-                            "active", true
-                    ));
-                }
-                connection.send(mapper.writeValueAsString(Map.of(
-                        "type", "whitelist_full_sync",
-                        "instanceId", instanceId.toString(),
-                        "payload", Map.of("entries", entries)
-                )));
-            }
+        try {
+            List<WhitelistEntry> entries = database.query(
+                    "SELECT minecraft_uuid, minecraft_name FROM whitelist_links WHERE active = TRUE",
+                    result -> {
+                        var activeEntries = new java.util.ArrayList<WhitelistEntry>();
+                        while (result.next()) {
+                            activeEntries.add(new WhitelistEntry(
+                                    result.getString("minecraft_uuid"),
+                                    result.getString("minecraft_name"),
+                                    true
+                            ));
+                        }
+                        return activeEntries;
+                    });
+            connection.send(mapper.writeValueAsString(new ProtocolMessage(
+                    "whitelist_full_sync",
+                    instanceId.toString(),
+                    Map.of("entries", entries)
+            )));
         } catch (Exception error) {
             throw new IllegalStateException("Could not send whitelist sync", error);
         }
@@ -150,17 +153,14 @@ public final class InstanceWebSocketServer extends WebSocketServer {
     }
 
     private void relayChat(UUID instanceId, String content) {
-        try (Connection db = database.connection();
-             PreparedStatement statement = db.prepareStatement(
-                     "SELECT general_channel_id FROM minecraft_instances WHERE id = ?")) {
-            statement.setObject(1, instanceId);
-            try (ResultSet result = statement.executeQuery()) {
-                if (result.next()) {
-                    String channelId = result.getString("general_channel_id");
-                    if (channelId != null) {
-                        jda.getTextChannelById(channelId).sendMessage(chatMessageData(content)).queue();
-                    }
-                }
+        try {
+            String channelId = database.query(
+                    "SELECT general_channel_id FROM minecraft_instances WHERE id = ?",
+                    statement -> statement.setObject(1, instanceId),
+                    result -> result.next() ? result.getString("general_channel_id") : null
+            );
+            if (channelId != null) {
+                jda.getTextChannelById(channelId).sendMessage(chatMessageData(content)).queue();
             }
         } catch (SQLException error) {
             throw new IllegalStateException("Could not relay chat", error);
@@ -226,10 +226,7 @@ public final class InstanceWebSocketServer extends WebSocketServer {
             throw new IllegalArgumentException("Whitelist update entry must not be null");
         }
         try {
-            broadcast(mapper.writeValueAsString(Map.of(
-                    "type", type,
-                    "payload", entry
-            )));
+            broadcast(mapper.writeValueAsString(new ProtocolMessage(type, null, entry)));
         } catch (java.io.IOException error) {
             throw new IllegalStateException("Could not broadcast whitelist update", error);
         }

@@ -83,19 +83,12 @@ public final class WhitelistManagerMod {
         Map<UUID, GameProfile> incoming = new HashMap<>();
         try {
             for (WhitelistEntry entry : entries) {
-                if (entry == null || entry.minecraftUuid() == null) {
-                    throw new IllegalArgumentException("Whitelist sync contains an incomplete entry");
-                }
-                if (!entry.active()) {
+                GameProfile profile = validateWhitelistEntry(entry, null);
+                if (profile == null) {
                     continue;
                 }
-                UUID uuid = UUID.fromString(entry.minecraftUuid());
-                if (entry.minecraftName() == null
-                        || !entry.minecraftName().matches("[A-Za-z0-9_]{3,16}")) {
-                    throw new IllegalArgumentException("Invalid Minecraft name in whitelist sync");
-                }
-                if (incoming.putIfAbsent(uuid, new GameProfile(uuid, entry.minecraftName())) != null) {
-                    throw new IllegalArgumentException("Duplicate UUID in whitelist sync: " + uuid);
+                if (incoming.putIfAbsent(profile.getId(), profile) != null) {
+                    throw new IllegalArgumentException("Duplicate UUID in whitelist sync: " + profile.getId());
                 }
             }
         } catch (IllegalArgumentException error) {
@@ -149,10 +142,7 @@ public final class WhitelistManagerMod {
     private void applyWhitelistUpdate(MinecraftServer server, WhitelistEntry entry, boolean active) {
         GameProfile profile;
         try {
-            profile = parseProfile(entry);
-            if (entry.active() != active) {
-                throw new IllegalArgumentException("Whitelist update active state does not match its type");
-            }
+            profile = validateWhitelistEntry(entry, active);
         } catch (IllegalArgumentException error) {
             LOG.error("Rejected invalid whitelist update; the existing whitelist was left unchanged", error);
             return;
@@ -182,13 +172,19 @@ public final class WhitelistManagerMod {
         LOG.info("Applied whitelist {} for {}", active ? "add" : "remove", profile.getId());
     }
 
-    private GameProfile parseProfile(WhitelistEntry entry) {
+    private GameProfile validateWhitelistEntry(WhitelistEntry entry, Boolean expectedActive) {
         if (entry == null || entry.minecraftUuid() == null) {
-            throw new IllegalArgumentException("Whitelist update contains an incomplete entry");
+            throw new IllegalArgumentException("Whitelist entry is incomplete");
+        }
+        if (expectedActive != null && entry.active() != expectedActive) {
+            throw new IllegalArgumentException("Whitelist update active state does not match its type");
+        }
+        if (!entry.active() && expectedActive == null) {
+            return null;
         }
         UUID uuid = UUID.fromString(entry.minecraftUuid());
         if (entry.minecraftName() == null || !entry.minecraftName().matches("[A-Za-z0-9_]{3,16}")) {
-            throw new IllegalArgumentException("Invalid Minecraft name in whitelist update");
+            throw new IllegalArgumentException("Invalid Minecraft name in whitelist entry");
         }
         return new GameProfile(uuid, entry.minecraftName());
     }

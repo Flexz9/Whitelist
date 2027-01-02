@@ -25,63 +25,48 @@ public final class ApplicationRepository {
     }
 
     public boolean hasOpenApplication(String discordUserId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT 1 FROM applications WHERE discord_user_id = ? AND status = 'open'")) {
-            statement.setString(1, discordUserId);
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next();
-            }
-        }
+        return database.query(
+                "SELECT 1 FROM applications WHERE discord_user_id = ? AND status = 'open'",
+                statement -> statement.setString(1, discordUserId),
+                ResultSet::next
+        );
     }
 
     public boolean hasOpenApplicationForMinecraftUuid(UUID minecraftUuid) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.query("""
                      SELECT 1 FROM applications
                      WHERE minecraft_uuid = ? AND status = 'open'
-                     """)) {
-            statement.setObject(1, minecraftUuid);
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next();
-            }
-        }
+                     """, statement -> statement.setObject(1, minecraftUuid), ResultSet::next);
     }
 
     public boolean isMinecraftUuidLinkedToAnotherUser(UUID minecraftUuid, String discordUserId)
             throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.query("""
                      SELECT 1 FROM whitelist_links
                      WHERE minecraft_uuid = ? AND discord_user_id <> ?
-                     """)) {
+                     """, statement -> {
             statement.setObject(1, minecraftUuid);
             statement.setString(2, discordUserId);
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next();
-            }
-        }
+        }, ResultSet::next);
     }
 
     public UUID submit(String discordUserId, String minecraftName, UUID minecraftUuid,
                        String answersJson, boolean deprecatedMigration) throws SQLException {
         UUID applicationId = UUID.randomUUID();
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        database.update("""
                      INSERT INTO applications(
                          id, discord_user_id, minecraft_name, minecraft_uuid, answers,
                          status, deprecated_migration, expires_at
                      ) VALUES (?, ?, ?, ?, ?::jsonb, 'open', ?, NOW() + INTERVAL '14 days')
-                     """)) {
+                     """, statement -> {
             statement.setObject(1, applicationId);
             statement.setString(2, discordUserId);
             statement.setString(3, minecraftName);
             statement.setObject(4, minecraftUuid);
             statement.setString(5, answersJson);
             statement.setBoolean(6, deprecatedMigration);
-            statement.executeUpdate();
-            return applicationId;
-        }
+        });
+        return applicationId;
     }
 
     public boolean approve(UUID applicationId, String discordUserId, String minecraftName,
@@ -137,102 +122,77 @@ public final class ApplicationRepository {
     }
 
     public boolean reject(UUID applicationId, String decisionReason) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.update("""
                      UPDATE applications
                      SET status = 'rejected', decided_at = NOW(), decision_reason = ?
                      WHERE id = ? AND status = 'open'
-                     """)) {
+                     """, statement -> {
             statement.setString(1, decisionReason);
             statement.setObject(2, applicationId);
-            return statement.executeUpdate() > 0;
-        }
+        }) > 0;
     }
 
     public boolean setWhitelistLinkActive(String discordUserId, boolean active) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.update("""
                      UPDATE whitelist_links
                      SET active = ?, updated_at = NOW()
                      WHERE discord_user_id = ? AND active <> ?
-                     """)) {
+                     """, statement -> {
             statement.setBoolean(1, active);
             statement.setString(2, discordUserId);
             statement.setBoolean(3, active);
-            return statement.executeUpdate() > 0;
-        }
+        }) > 0;
     }
 
     public boolean revokeWhitelistLink(String discordUserId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.update("""
                      UPDATE whitelist_links
                      SET active = FALSE, staff_revoked = TRUE, updated_at = NOW()
                      WHERE discord_user_id = ? AND (active <> FALSE OR staff_revoked <> TRUE)
-                     """)) {
-            statement.setString(1, discordUserId);
-            return statement.executeUpdate() > 0;
-        }
+                     """, statement -> statement.setString(1, discordUserId)) > 0;
     }
 
     public boolean restoreWhitelistLink(String discordUserId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.update("""
                      UPDATE whitelist_links
                      SET active = TRUE, staff_revoked = FALSE, updated_at = NOW()
                      WHERE discord_user_id = ? AND (active <> TRUE OR staff_revoked <> FALSE)
-                     """)) {
-            statement.setString(1, discordUserId);
-            return statement.executeUpdate() > 0;
-        }
+                     """, statement -> statement.setString(1, discordUserId)) > 0;
     }
 
     public boolean restoreWhitelistLinkOnJoin(String discordUserId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.update("""
                      UPDATE whitelist_links
                      SET active = TRUE, updated_at = NOW()
                      WHERE discord_user_id = ? AND staff_revoked = FALSE AND active <> TRUE
-                     """)) {
-            statement.setString(1, discordUserId);
-            return statement.executeUpdate() > 0;
-        }
+                     """, statement -> statement.setString(1, discordUserId)) > 0;
     }
 
     public boolean restoreWhitelistLinkOnRejoin(String discordUserId, Instant memberJoinedAt)
             throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.update("""
                      UPDATE whitelist_links
                      SET active = TRUE, updated_at = NOW()
                      WHERE discord_user_id = ? AND staff_revoked = FALSE
                        AND updated_at < ?
-                     """)) {
+                     """, statement -> {
             statement.setString(1, discordUserId);
             statement.setObject(2, OffsetDateTime.ofInstant(memberJoinedAt, ZoneOffset.UTC));
-            return statement.executeUpdate() > 0;
-        }
+        }) > 0;
     }
 
     public boolean isWhitelistLinkStaffRevoked(String discordUserId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.query("""
                      SELECT staff_revoked FROM whitelist_links WHERE discord_user_id = ?
-                     """)) {
-            statement.setString(1, discordUserId);
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next() && result.getBoolean("staff_revoked");
-            }
-        }
+                     """, statement -> statement.setString(1, discordUserId),
+                result -> result.next() && result.getBoolean("staff_revoked"));
     }
 
     public List<WhitelistLink> getWhitelistLinks() throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.query("""
                      SELECT discord_user_id, minecraft_uuid, minecraft_name, active, staff_revoked
                      FROM whitelist_links
-                     """);
-             ResultSet result = statement.executeQuery()) {
+                     """, result -> {
             List<WhitelistLink> links = new ArrayList<>();
             while (result.next()) {
                 links.add(new WhitelistLink(
@@ -246,41 +206,33 @@ public final class ApplicationRepository {
                 ));
             }
             return links;
-        }
+        });
     }
 
     public Optional<WhitelistEntry> getWhitelistLink(String discordUserId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.query("""
                      SELECT minecraft_uuid, minecraft_name, active
                      FROM whitelist_links
                      WHERE discord_user_id = ?
-                     """)) {
-            statement.setString(1, discordUserId);
-            try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) {
-                    return Optional.empty();
-                }
-                return Optional.of(new WhitelistEntry(
-                        result.getString("minecraft_uuid"),
-                        result.getString("minecraft_name"),
-                        result.getBoolean("active")
-                ));
+                     """, statement -> statement.setString(1, discordUserId), result -> {
+            if (!result.next()) {
+                return Optional.empty();
             }
-        }
+            return Optional.of(new WhitelistEntry(
+                    result.getString("minecraft_uuid"),
+                    result.getString("minecraft_name"),
+                    result.getBoolean("active")
+            ));
+        });
     }
 
     public int closeOpenApplications(String discordUserId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.update("""
                      UPDATE applications
                      SET status = 'closed', decided_at = NOW(),
                          decision_reason = 'Applicant left the Discord server'
                      WHERE discord_user_id = ? AND status = 'open'
-                     """)) {
-            statement.setString(1, discordUserId);
-            return statement.executeUpdate();
-        }
+                     """, statement -> statement.setString(1, discordUserId));
     }
 
     public List<ApplicationPost> expireUndecidedApplications() throws SQLException {
@@ -324,61 +276,53 @@ public final class ApplicationRepository {
 
     public void setApplicationPostMessage(UUID applicationId, String channelId, String messageId)
             throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        database.update("""
                      UPDATE applications
                      SET applications_channel_id = ?, applications_message_id = ?
                      WHERE id = ?
-                     """)) {
+                     """, statement -> {
             statement.setString(1, channelId);
             statement.setString(2, messageId);
             statement.setObject(3, applicationId);
-            statement.executeUpdate();
-        }
+        });
     }
 
     public void setVote(UUID applicationId, String staffUserId, boolean approved) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        database.update("""
                      UPDATE applications
                      SET staff_votes = staff_votes || jsonb_build_object(CAST(? AS text), CAST(? AS text))
                      WHERE id = ? AND status = 'open'
-                     """)) {
+                     """, statement -> {
             statement.setString(1, staffUserId);
             statement.setString(2, approved ? "approve" : "reject");
             statement.setObject(3, applicationId);
-            statement.executeUpdate();
-        }
+        });
     }
 
     public VoteSummary getVoteSummary(UUID applicationId) throws SQLException {
-        try (Connection connection = database.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        return database.query("""
                      SELECT discord_user_id, minecraft_name, minecraft_uuid, staff_votes
                      FROM applications WHERE id = ? AND status = 'open'
-                     """)) {
-            statement.setObject(1, applicationId);
-            try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) {
-                    return null;
-                }
-                Map<String, String> votes = new HashMap<>();
-                ObjectMapper mapper = new ObjectMapper();
-                try {
-                    var node = mapper.readTree(result.getString("staff_votes"));
-                    node.fields().forEachRemaining(field ->
-                            votes.put(field.getKey(), field.getValue().asText()));
-                } catch (Exception error) {
-                    throw new SQLException("Could not parse staff votes", error);
-                }
-                return new VoteSummary(
-                        result.getString("discord_user_id"),
-                        result.getString("minecraft_name"),
-                        UUID.fromString(result.getString("minecraft_uuid")),
-                        votes
-                );
+                     """, statement -> statement.setObject(1, applicationId), result -> {
+            if (!result.next()) {
+                return null;
             }
-        }
+            Map<String, String> votes = new HashMap<>();
+            ObjectMapper mapper = new ObjectMapper();
+            try {
+                var node = mapper.readTree(result.getString("staff_votes"));
+                node.fields().forEachRemaining(field ->
+                        votes.put(field.getKey(), field.getValue().asText()));
+            } catch (Exception error) {
+                throw new SQLException("Could not parse staff votes", error);
+            }
+            return new VoteSummary(
+                    result.getString("discord_user_id"),
+                    result.getString("minecraft_name"),
+                    UUID.fromString(result.getString("minecraft_uuid")),
+                    votes
+            );
+        });
     }
 
     public record VoteSummary(String discordUserId, String minecraftName, UUID minecraftUuid,

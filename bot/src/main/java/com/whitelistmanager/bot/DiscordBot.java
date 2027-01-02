@@ -16,6 +16,7 @@ import net.dv8tion.jda.api.events.guild.member.GuildMemberJoinEvent;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
 import net.dv8tion.jda.api.events.message.react.MessageReactionAddEvent;
 import net.dv8tion.jda.api.events.message.react.MessageReactionRemoveEvent;
+import net.dv8tion.jda.api.events.message.react.GenericMessageReactionEvent;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent;
@@ -38,7 +39,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 public final class DiscordBot extends ListenerAdapter {
     private static final Logger LOG = LoggerFactory.getLogger(DiscordBot.class);
@@ -77,7 +77,7 @@ public final class DiscordBot extends ListenerAdapter {
         updateConnectedChatPermissions(event);
         reconcileWhitelistLinks(event);
 
-        if (config.entryChannelId() == null || config.entryChannelId().isBlank()) {
+        if (!isConfigured(config.entryChannelId())) {
             LOG.warn("APPLICATION_ENTRY_CHANNEL_ID is not configured");
             return;
         }
@@ -135,12 +135,9 @@ public final class DiscordBot extends ListenerAdapter {
     }
 
     private void updateConnectedChatPermissions(ReadyEvent event) {
-        if (config.connectedChatRoleId() == null || config.connectedChatRoleId().isBlank()) {
-            LOG.error("CONNECTED_CHAT_ROLE_ID is not configured; connected-chat channels were not updated");
-            return;
-        }
-        if (config.whitelistRoleId() == null || config.whitelistRoleId().isBlank()) {
-            LOG.error("WHITELIST_ROLE_ID is not configured; connected-chat channels were not updated");
+        if (!isConfigured(config.connectedChatRoleId()) || !isConfigured(config.whitelistRoleId())) {
+            LOG.error("CONNECTED_CHAT_ROLE_ID and WHITELIST_ROLE_ID must be configured; "
+                    + "connected-chat channels were not updated");
             return;
         }
 
@@ -199,7 +196,7 @@ public final class DiscordBot extends ListenerAdapter {
     public void onMessageReceived(@NotNull MessageReceivedEvent event) {
         if (!event.isFromGuild()
                 || event.getAuthor().isBot()
-                || config.entryChannelId() == null
+                || !isConfigured(config.entryChannelId())
                 || !event.getChannel().getId().equals(config.entryChannelId())) {
             return;
         }
@@ -239,8 +236,7 @@ public final class DiscordBot extends ListenerAdapter {
             return;
         }
         Member member = event.getMember();
-        if (member != null && member.getRoles().stream()
-                .anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
+        if (hasRole(member, config.whitelistRoleId())) {
             setConnectedChatRole(member, true);
         }
     }
@@ -254,24 +250,15 @@ public final class DiscordBot extends ListenerAdapter {
         setConnectedChatRole(member, false);
     }
 
-    private boolean isConnectedChatReaction(MessageReactionAddEvent event) {
-        return config.connectedChatRoleId() != null
-                && !config.connectedChatRoleId().isBlank()
-                && connectedChatMessageId != null
-                && connectedChatMessageId.equals(event.getMessageId())
-                && event.getReaction().getEmoji().getName().equals(CONNECTED_CHAT_EMOJI);
-    }
-
-    private boolean isConnectedChatReaction(MessageReactionRemoveEvent event) {
-        return config.connectedChatRoleId() != null
-                && !config.connectedChatRoleId().isBlank()
+    private boolean isConnectedChatReaction(GenericMessageReactionEvent event) {
+        return isConfigured(config.connectedChatRoleId())
                 && connectedChatMessageId != null
                 && connectedChatMessageId.equals(event.getMessageId())
                 && event.getReaction().getEmoji().getName().equals(CONNECTED_CHAT_EMOJI);
     }
 
     private void setConnectedChatRole(Member member, boolean enabled) {
-        if (member == null || config.connectedChatRoleId() == null || config.connectedChatRoleId().isBlank()) {
+        if (member == null || !isConfigured(config.connectedChatRoleId())) {
             return;
         }
         net.dv8tion.jda.api.entities.Role role = member.getGuild().getRoleById(config.connectedChatRoleId());
@@ -349,8 +336,7 @@ public final class DiscordBot extends ListenerAdapter {
             }
 
             boolean deprecated = event.getMember() != null
-                    && event.getMember().getRoles().stream()
-                    .anyMatch(role -> role.getId().equals(config.deprecatedWhitelistRoleId()));
+                    && hasRole(event.getMember(), config.deprecatedWhitelistRoleId());
             boolean staffRevoked = deprecated
                     && applications.isWhitelistLinkStaffRevoked(event.getUser().getId());
             boolean autoApproveDeprecated = ApplicationPolicy.shouldAutoApproveDeprecatedMigration(
@@ -373,7 +359,7 @@ public final class DiscordBot extends ListenerAdapter {
                         .queue();
                 removeDeprecatedWhitelistRole(
                         event.getGuild(), event.getMember(), "Deprecated whitelist migration approved");
-            } else if (config.applicationsChannelId() != null) {
+            } else if (isConfigured(config.applicationsChannelId())) {
                 TextChannel applicationsChannel = event.getJDA().getTextChannelById(config.applicationsChannelId());
                 if (applicationsChannel != null) {
                     EmbedBuilder embed = new EmbedBuilder()
@@ -410,10 +396,7 @@ public final class DiscordBot extends ListenerAdapter {
     }
 
     private void handleApplicationVote(ButtonInteractionEvent event) {
-        if (event.getMember() == null
-                || event.getMember().getRoles().stream()
-                .noneMatch(role -> role.getId().equals(config.adminRoleId())
-                        || role.getId().equals(config.moderatorRoleId()))) {
+        if (!hasRole(event.getMember(), config.adminRoleId(), config.moderatorRoleId())) {
             event.reply("Only admins and moderators can vote.").setEphemeral(true).queue();
             return;
         }
@@ -434,9 +417,7 @@ public final class DiscordBot extends ListenerAdapter {
 
             java.util.Set<String> staffIds = new java.util.HashSet<>();
             for (Member member : event.getGuild().getMembers()) {
-                boolean staff = member.getRoles().stream().anyMatch(role ->
-                        role.getId().equals(config.adminRoleId())
-                                || role.getId().equals(config.moderatorRoleId()));
+                boolean staff = hasRole(member, config.adminRoleId(), config.moderatorRoleId());
                 if (staff) {
                     staffIds.add(member.getId());
                 }
@@ -574,12 +555,15 @@ public final class DiscordBot extends ListenerAdapter {
             String name = event.getOption("name").getAsString();
             String modpack = event.getOption("modpack").getAsString();
             var guild = event.getGuild();
-            if (config.whitelistRoleId() == null || config.whitelistRoleId().isBlank()) {
+            if (!isConfigured(config.whitelistRoleId())) {
                 throw new IllegalStateException("WHITELIST_ROLE_ID must be configured for connected-chat permissions");
             }
             var whitelistRole = guild.getRoleById(config.whitelistRoleId());
             if (whitelistRole == null) {
                 throw new IllegalStateException("Configured whitelist role was not found");
+            }
+            if (!isConfigured(config.connectedChatRoleId())) {
+                throw new IllegalStateException("CONNECTED_CHAT_ROLE_ID must be configured");
             }
             var connectedChatRole = guild.getRoleById(config.connectedChatRoleId());
             if (connectedChatRole == null) {
@@ -590,17 +574,8 @@ public final class DiscordBot extends ListenerAdapter {
             var category = guild.createCategory(name).complete();
             var general = category.createTextChannel("general").complete();
             var info = category.createTextChannel("info").complete();
-            var connected = category.createTextChannel("connected-chat")
-                    .addPermissionOverride(guild.getPublicRole(), null, java.util.List.of(Permission.VIEW_CHANNEL))
-                    .addPermissionOverride(whitelistRole, java.util.List.of(),
-                            java.util.List.of(Permission.VIEW_CHANNEL))
-                    .addPermissionOverride(connectedChatRole,
-                            java.util.List.of(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND, Permission.MESSAGE_HISTORY),
-                            null)
-                    .addPermissionOverride(guild.getSelfMember(),
-                            java.util.List.of(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND, Permission.MESSAGE_HISTORY),
-                            null)
-                    .complete();
+            TextChannel connected = category.createTextChannel("connected-chat").complete();
+            applyConnectedChatPermissions(connected);
             info.sendMessage("Server: " + ip + ":" + port).queue();
             instances.updateDiscordChannels(instance.id(), category.getId(), general.getId(),
                     info.getId(), connected.getId());
@@ -653,14 +628,21 @@ public final class DiscordBot extends ListenerAdapter {
     }
 
     private boolean hasAdminRole(Member member) {
-        return member != null && hasAdminRole(
-                member.getRoles().stream().map(role -> role.getId()).collect(Collectors.toSet()),
-                config.adminRoleId()
-        );
+        return hasRole(member, config.adminRoleId());
     }
 
     static boolean hasAdminRole(Set<String> roleIds, String adminRoleId) {
-        return adminRoleId != null && !adminRoleId.isBlank() && roleIds.contains(adminRoleId);
+        return isConfigured(adminRoleId) && roleIds.contains(adminRoleId);
+    }
+
+    private static boolean hasRole(Member member, String... roleIds) {
+        return member != null && member.getRoles().stream()
+                .anyMatch(role -> java.util.Arrays.stream(roleIds)
+                        .anyMatch(roleId -> isConfigured(roleId) && role.getId().equals(roleId)));
+    }
+
+    private static boolean isConfigured(String setting) {
+        return setting != null && !setting.isBlank();
     }
 
     @Override
@@ -689,12 +671,11 @@ public final class DiscordBot extends ListenerAdapter {
 
     private void removeDeprecatedWhitelistRole(Guild guild, Member member, String reason) {
         String deprecatedRoleId = config.deprecatedWhitelistRoleId();
-        if (deprecatedRoleId == null || deprecatedRoleId.isBlank()) {
+        if (!isConfigured(deprecatedRoleId)) {
             return;
         }
         var deprecatedRole = guild.getRoleById(deprecatedRoleId);
-        if (deprecatedRole != null && member.getRoles().stream()
-                .anyMatch(role -> role.getId().equals(deprecatedRoleId))) {
+        if (deprecatedRole != null && hasRole(member, deprecatedRoleId)) {
             guild.removeRoleFromMember(member, deprecatedRole).reason(reason).queue();
         }
     }
@@ -711,14 +692,16 @@ public final class DiscordBot extends ListenerAdapter {
 
     @Override
     public void onGuildMemberRoleAdd(@NotNull GuildMemberRoleAddEvent event) {
-        if (event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
+        if (isConfigured(config.whitelistRoleId())
+                && event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
             setWhitelistLinkRoleAdded(event.getMember().getId());
         }
     }
 
     @Override
     public void onGuildMemberRoleRemove(@NotNull GuildMemberRoleRemoveEvent event) {
-        if (event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
+        if (isConfigured(config.whitelistRoleId())
+                && event.getRoles().stream().anyMatch(role -> role.getId().equals(config.whitelistRoleId()))) {
             setWhitelistLinkRevoked(event.getMember().getId());
             setConnectedChatRole(event.getMember(), false);
         }
@@ -759,7 +742,7 @@ public final class DiscordBot extends ListenerAdapter {
 
     private void reconcileWhitelistLinks(ReadyEvent event) {
         String guildId = config.discordGuildId();
-        if (guildId == null || guildId.isBlank()) {
+        if (!isConfigured(guildId)) {
             List<Guild> guilds = event.getJDA().getGuilds();
             if (guilds.size() != 1) {
                 LOG.error("DISCORD_GUILD_ID must be configured to reconcile whitelist links at startup");
@@ -778,7 +761,7 @@ public final class DiscordBot extends ListenerAdapter {
     }
 
     private void reconcileWhitelistLinks(Guild guild) {
-        if (config.whitelistRoleId() == null || config.whitelistRoleId().isBlank()) {
+        if (!isConfigured(config.whitelistRoleId())) {
             LOG.error("WHITELIST_ROLE_ID is not configured; whitelist links were not reconciled");
             return;
         }
@@ -798,8 +781,7 @@ public final class DiscordBot extends ListenerAdapter {
                     continue;
                 }
 
-                boolean hasWhitelistRole = member.getRoles().stream()
-                        .anyMatch(role -> role.getId().equals(config.whitelistRoleId()));
+                boolean hasWhitelistRole = hasRole(member, config.whitelistRoleId());
                 boolean restoredOnRejoin = !hasWhitelistRole
                         && applications.restoreWhitelistLinkOnRejoin(
                                 link.discordUserId(), member.getTimeJoined().toInstant());

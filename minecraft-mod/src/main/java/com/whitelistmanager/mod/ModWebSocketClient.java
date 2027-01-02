@@ -1,6 +1,8 @@
 package com.whitelistmanager.mod;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 import com.mojang.logging.LogUtils;
@@ -16,7 +18,6 @@ import java.net.http.WebSocketHandshakeException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
@@ -158,35 +159,36 @@ public final class ModWebSocketClient implements WebSocket.Listener {
 
     private void handleTextMessage(String json) {
         try {
-            Optional<List<WhitelistEntry>> sync = parseWhitelistSync(json);
+            ProtocolMessage message = GSON.fromJson(json, ProtocolMessage.class);
+            Optional<List<WhitelistEntry>> sync = parseWhitelistSync(message);
             if (sync.isPresent()) {
                 onWhitelistSync.accept(List.copyOf(sync.get()));
                 return;
             }
-            Optional<WhitelistEntry> add = parseWhitelistAdd(json);
+            Optional<WhitelistEntry> add = parseWhitelistUpdate(message, "whitelist_add");
             if (add.isPresent()) {
                 onWhitelistAdd.accept(add.get());
                 return;
             }
-            parseWhitelistRemove(json).ifPresent(onWhitelistRemove);
+            parseWhitelistUpdate(message, "whitelist_remove").ifPresent(onWhitelistRemove);
         } catch (RuntimeException error) {
             LOG.error("Could not process a WebSocket message from the Whitelist Manager bot", error);
         }
     }
 
     static Optional<List<WhitelistEntry>> parseWhitelistSync(String json) {
-        ProtocolMessage message = GSON.fromJson(json, ProtocolMessage.class);
+        return parseWhitelistSync(GSON.fromJson(json, ProtocolMessage.class));
+    }
+
+    private static Optional<List<WhitelistEntry>> parseWhitelistSync(ProtocolMessage message) {
         if (message == null || !"whitelist_full_sync".equals(message.type())) {
             return Optional.empty();
         }
-        Map<String, Object> payload = message.payload();
-        if (payload == null || payload.get("entries") == null) {
+        JsonObject payload = payloadObject(message);
+        if (!payload.has("entries") || payload.get("entries").isJsonNull()) {
             throw new JsonParseException("Whitelist sync message has no entries");
         }
-        List<WhitelistEntry> entries = GSON.fromJson(
-                GSON.toJson(payload.get("entries")),
-                WHITELIST_ENTRIES_TYPE
-        );
+        List<WhitelistEntry> entries = GSON.fromJson(payload.get("entries"), WHITELIST_ENTRIES_TYPE);
         if (entries == null) {
             throw new JsonParseException("Whitelist sync entries could not be parsed");
         }
@@ -194,28 +196,36 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     }
 
     static Optional<WhitelistEntry> parseWhitelistAdd(String json) {
-        return parseWhitelistUpdate(json, "whitelist_add");
+        return parseWhitelistUpdate(GSON.fromJson(json, ProtocolMessage.class), "whitelist_add");
     }
 
     static Optional<WhitelistEntry> parseWhitelistRemove(String json) {
-        return parseWhitelistUpdate(json, "whitelist_remove");
+        return parseWhitelistUpdate(GSON.fromJson(json, ProtocolMessage.class), "whitelist_remove");
     }
 
-    private static Optional<WhitelistEntry> parseWhitelistUpdate(String json, String expectedType) {
-        ProtocolMessage message = GSON.fromJson(json, ProtocolMessage.class);
+    private static Optional<WhitelistEntry> parseWhitelistUpdate(ProtocolMessage message, String expectedType) {
         if (message == null || !expectedType.equals(message.type())) {
             return Optional.empty();
         }
-        Map<String, Object> payload = message.payload();
-        if (payload == null || payload.get("minecraftUuid") == null
-                || payload.get("minecraftName") == null || payload.get("active") == null) {
+        JsonObject payload = payloadObject(message);
+        if (!payload.has("minecraftUuid") || payload.get("minecraftUuid").isJsonNull()
+                || !payload.has("minecraftName") || payload.get("minecraftName").isJsonNull()
+                || !payload.has("active") || payload.get("active").isJsonNull()) {
             throw new JsonParseException("Whitelist update message has no Minecraft profile");
         }
-        WhitelistEntry entry = GSON.fromJson(GSON.toJson(payload), WhitelistEntry.class);
+        WhitelistEntry entry = GSON.fromJson(payload, WhitelistEntry.class);
         if (entry == null || entry.active() != "whitelist_add".equals(expectedType)) {
             throw new JsonParseException("Whitelist update message has an invalid active state");
         }
         return Optional.of(entry);
+    }
+
+    private static JsonObject payloadObject(ProtocolMessage message) {
+        JsonElement payload = GSON.toJsonTree(message.payload());
+        if (!payload.isJsonObject()) {
+            throw new JsonParseException("Protocol message payload must be an object");
+        }
+        return payload.getAsJsonObject();
     }
 
     @Override

@@ -1,5 +1,7 @@
 package com.whitelistmanager.bot;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.whitelistmanager.shared.WhitelistEntry;
 import net.dv8tion.jda.api.JDA;
 import org.java_websocket.WebSocket;
@@ -78,7 +80,7 @@ class InstanceWebSocketServerTest {
     }
 
     @Test
-    void broadcastsSingleUserUpdatesToEveryConnectedInstance() throws SQLException {
+    void broadcastsSingleUserUpdatesToEveryConnectedInstance() throws Exception {
         UUID firstInstance = UUID.randomUUID();
         UUID secondInstance = UUID.randomUUID();
         insertInstance(firstInstance, "survival", "first-token");
@@ -90,8 +92,18 @@ class InstanceWebSocketServerTest {
         server.onOpen(firstSocket, handshakeProxy("Bearer first-token"));
         server.onOpen(secondSocket, handshakeProxy("Bearer second-token"));
 
+        JsonNode fullSync = new ObjectMapper().readTree(firstMessages.getFirst());
+        assertEquals("whitelist_full_sync", fullSync.path("type").asText());
+        assertEquals(firstInstance.toString(), fullSync.path("instanceId").asText());
+        assertTrue(fullSync.path("payload").path("entries").isArray());
+
         server.broadcastWhitelistUpdate("whitelist_add",
                 new WhitelistEntry("c1aa43fe-1715-4c65-99eb-3ec6fa8ccad8", "Steve", true));
+        JsonNode add = new ObjectMapper().readTree(firstMessages.getLast());
+        assertEquals("whitelist_add", add.path("type").asText());
+        assertFalse(add.has("instanceId"));
+        assertEquals("Steve", add.path("payload").path("minecraftName").asText());
+        assertFalse(add.path("payload").has("entry"));
         assertTrue(firstMessages.getLast().contains("\"type\":\"whitelist_add\""));
         assertTrue(secondMessages.getLast().contains("\"type\":\"whitelist_add\""));
         assertTrue(firstMessages.getLast().contains("\"active\":true"));
