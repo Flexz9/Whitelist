@@ -1,12 +1,28 @@
 package com.whitelistmanager.mod;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+import java.net.http.WebSocket;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ModWebSocketClientTest {
+    private ModWebSocketClient client;
+
+    @AfterEach
+    void closeClient() {
+        if (client != null) {
+            client.close();
+        }
+    }
+
     @Test
     void parsesWhitelistFullSyncIntoSharedEntries() {
         var entries = ModWebSocketClient.parseWhitelistSync("""
@@ -72,11 +88,69 @@ class ModWebSocketClientTest {
     }
 
     @Test
+    void closeCode4401UsesRejectedTokenBackoff() throws ReflectiveOperationException {
+        client = createClient();
+        WebSocket socket = stubSocket();
+        client.onOpen(socket);
+
+        client.onClose(socket, 4401, "invalid token");
+
+        long remainingDelay = nextAttemptNanos(client) - System.nanoTime();
+        assertTrue(remainingDelay > 59_000_000_000L);
+        assertTrue(remainingDelay <= 60_000_000_000L);
+    }
+
+    @Test
+    void openingDoesNotResetFailuresUntilTheBotSendsAMessage() throws ReflectiveOperationException {
+        client = createClient();
+        WebSocket firstSocket = stubSocket();
+        client.onOpen(firstSocket);
+        client.onClose(firstSocket, WebSocket.NORMAL_CLOSURE, "disconnected");
+
+        WebSocket secondSocket = stubSocket();
+        assertNotSame(firstSocket, secondSocket);
+        client.onOpen(secondSocket);
+        assertEquals(1, consecutiveFailures(client));
+
+        client.onText(secondSocket, "{\"type\":\"chat\"}", true);
+        assertEquals(0, consecutiveFailures(client));
+    }
+
+    @Test
     void heartbeatExpiresOnlyAfterAnOutstandingPingTimesOut() {
         long tenSeconds = 10_000_000_000L;
 
         assertFalse(ModWebSocketClient.heartbeatExpired(0, tenSeconds * 2));
         assertFalse(ModWebSocketClient.heartbeatExpired(1_000L, tenSeconds));
         assertTrue(ModWebSocketClient.heartbeatExpired(1_000L, tenSeconds + 1_000L));
+    }
+
+    private static ModWebSocketClient createClient() {
+        return new ModWebSocketClient("ws://localhost", "token", 5, ignored -> {
+        }, ignored -> {
+        }, ignored -> {
+        });
+    }
+
+    private static WebSocket stubSocket() {
+        return (WebSocket) java.lang.reflect.Proxy.newProxyInstance(
+                WebSocket.class.getClassLoader(),
+                new Class<?>[]{WebSocket.class},
+                (proxy, method, args) -> method.getName().equals("sendClose")
+                        ? CompletableFuture.completedFuture(null)
+                        : null
+        );
+    }
+
+    private static int consecutiveFailures(ModWebSocketClient client) throws ReflectiveOperationException {
+        Field field = ModWebSocketClient.class.getDeclaredField("consecutiveFailures");
+        field.setAccessible(true);
+        return ((AtomicInteger) field.get(client)).get();
+    }
+
+    private static long nextAttemptNanos(ModWebSocketClient client) throws ReflectiveOperationException {
+        Field field = ModWebSocketClient.class.getDeclaredField("nextAttemptNanos");
+        field.setAccessible(true);
+        return field.getLong(client);
     }
 }

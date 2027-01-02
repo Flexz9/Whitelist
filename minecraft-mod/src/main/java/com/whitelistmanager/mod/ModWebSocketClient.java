@@ -49,6 +49,7 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     private final AtomicBoolean connecting = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean receivedMessage = new AtomicBoolean();
     private final AtomicInteger consecutiveFailures = new AtomicInteger();
     private final StringBuilder fragments = new StringBuilder();
     private volatile WebSocket socket;
@@ -127,7 +128,7 @@ public final class ModWebSocketClient implements WebSocket.Listener {
         socket = webSocket;
         connected.set(true);
         connecting.set(false);
-        consecutiveFailures.set(0);
+        receivedMessage.set(false);
         nextAttemptNanos = 0;
         lastPingNanos = System.nanoTime();
         outstandingPingNanos = 0;
@@ -146,6 +147,9 @@ public final class ModWebSocketClient implements WebSocket.Listener {
             }
         }
         if (message != null) {
+            if (socket == webSocket && receivedMessage.compareAndSet(false, true)) {
+                consecutiveFailures.set(0);
+            }
             handleTextMessage(message);
         }
         webSocket.request(1);
@@ -217,7 +221,7 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     @Override
     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
         LOG.info("Disconnected from the Whitelist Manager bot: {}", reason);
-        connectionFailed(webSocket, null);
+        connectionFailed(webSocket, null, statusCode == 4401);
         return null;
     }
 
@@ -278,6 +282,10 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     }
 
     private void connectionFailed(WebSocket failedSocket, Throwable error) {
+        connectionFailed(failedSocket, error, false);
+    }
+
+    private void connectionFailed(WebSocket failedSocket, Throwable error, boolean tokenRejected) {
         if (closed.get() || socket != failedSocket) {
             return;
         }
@@ -285,7 +293,7 @@ public final class ModWebSocketClient implements WebSocket.Listener {
         connected.set(false);
         connecting.set(false);
         outstandingPingNanos = 0;
-        scheduleRetry(isTokenRejected(error));
+        scheduleRetry(tokenRejected || isTokenRejected(error));
     }
 
     private void scheduleRetry(boolean tokenRejected) {
