@@ -91,6 +91,32 @@ The project uses a single initial schema migration. Existing development databas
 
 Stop the database service with `docker compose down`. The database data is stored in the Compose volume and is retained when the service is stopped.
 
+## Test with a local Minecraft server
+
+Use a test Discord server for development. The entry-channel handler deletes messages posted there and bans their authors.
+
+1. Create a Discord application and bot, enable **Server Members Intent** in the Developer Portal, and invite the bot to your test server with permissions to manage roles, channels, messages, and bans. In Discord, enable Developer Mode so you can copy the IDs of your server, channels, and roles.
+2. Copy `.env.example` to `.env`. Put the bot token in `DISCORD_TOKEN` (not in the Minecraft mod config), and set `DISCORD_GUILD_ID`, `APPLICATION_ENTRY_CHANNEL_ID`, `APPLICATIONS_CHANNEL_ID`, `WHITELIST_ROLE_ID`, `ADMIN_ROLE_ID`, and `CONNECTED_CHAT_ROLE_ID` to IDs from the test server. Keep `.env` private; it is git-ignored.
+3. From the repository root, start PostgreSQL and the bot. The bot command runs in the foreground:
+
+   ```sh
+   docker compose up -d postgres
+   set -a
+   . ./.env
+   set +a
+   gradle :bot:run
+   ```
+
+4. In another terminal, use an account with the configured admin role to run `/instance-create` in Discord. Save the one-time token from the private response.
+5. Start the development NeoForge 1.21.1 dedicated server:
+
+   ```sh
+   gradle :minecraft-mod:runServer
+   ```
+
+   On its first run, stop the server after it creates `minecraft-mod/runs/server/eula.txt`, set `eula=true` in that file to accept Mojang's EULA, and start the run again. The development server's config is `minecraft-mod/runs/server/config/whitelistmanager-common.toml`; set `endpoint` to `ws://localhost:8081` and `token` to the token from `/instance-create`. Restart the server after changing the config.
+6. Confirm the mod logs `Connected to the Whitelist Manager bot at ws://localhost:8081`. Keep the bot and server processes running while testing. The `runServer` task runs the mod from source, so no separate JAR installation is needed for this local test.
+
 ## Build and test
 
 Run all module tests and build outputs with:

@@ -5,3 +5,4 @@ out/
 *.log
 .env
 /minecraft-mod/runs/
+/minecraft-mod/logs/
