@@ -57,4 +57,26 @@ class ModWebSocketClientTest {
         assertEquals(added.minecraftUuid(), removed.minecraftUuid());
         assertFalse(removed.active());
     }
+
+    @Test
+    void reconnectDelayGrowsAndIsCapped() {
+        assertEquals(5, ModWebSocketClient.retryDelaySeconds(5, 1, false));
+        assertEquals(10, ModWebSocketClient.retryDelaySeconds(5, 2, false));
+        assertEquals(300, ModWebSocketClient.retryDelaySeconds(5, 10, false));
+    }
+
+    @Test
+    void rejectedTokenUsesLongerReconnectDelay() {
+        assertEquals(60, ModWebSocketClient.retryDelaySeconds(5, 1, true));
+        assertEquals(120, ModWebSocketClient.retryDelaySeconds(5, 2, true));
+    }
+
+    @Test
+    void heartbeatExpiresOnlyAfterAnOutstandingPingTimesOut() {
+        long tenSeconds = 10_000_000_000L;
+
+        assertFalse(ModWebSocketClient.heartbeatExpired(0, tenSeconds * 2));
+        assertFalse(ModWebSocketClient.heartbeatExpired(1_000L, tenSeconds));
+        assertTrue(ModWebSocketClient.heartbeatExpired(1_000L, tenSeconds + 1_000L));
+    }
 }

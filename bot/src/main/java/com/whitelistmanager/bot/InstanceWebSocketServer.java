@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.whitelistmanager.shared.WhitelistEntry;
 import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.utils.messages.MessageCreateBuilder;
+import net.dv8tion.jda.api.utils.messages.MessageCreateData;
 import org.java_websocket.WebSocket;
 import org.java_websocket.handshake.ClientHandshake;
 import org.java_websocket.server.WebSocketServer;
@@ -19,6 +21,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -147,9 +150,6 @@ public final class InstanceWebSocketServer extends WebSocketServer {
     }
 
     private void relayChat(UUID instanceId, String content) {
-        if (content.contains("@everyone") || content.contains("@here")) {
-            return;
-        }
         try (Connection db = database.connection();
              PreparedStatement statement = db.prepareStatement(
                      "SELECT general_channel_id FROM minecraft_instances WHERE id = ?")) {
@@ -158,13 +158,20 @@ public final class InstanceWebSocketServer extends WebSocketServer {
                 if (result.next()) {
                     String channelId = result.getString("general_channel_id");
                     if (channelId != null) {
-                        jda.getTextChannelById(channelId).sendMessage(content).queue();
+                        jda.getTextChannelById(channelId).sendMessage(chatMessageData(content)).queue();
                     }
                 }
             }
         } catch (SQLException error) {
             throw new IllegalStateException("Could not relay chat", error);
         }
+    }
+
+    static MessageCreateData chatMessageData(String content) {
+        return new MessageCreateBuilder()
+                .setContent(content)
+                .setAllowedMentions(List.of())
+                .build();
     }
 
     private void insertInteractionLogs(UUID instanceId, JsonNode logs) throws SQLException {
@@ -246,6 +253,7 @@ public final class InstanceWebSocketServer extends WebSocketServer {
 
     @Override
     public void onError(WebSocket connection, Exception error) {
+        LOG.error("WebSocket error for connection {}", connection, error);
     }
 
     @Override

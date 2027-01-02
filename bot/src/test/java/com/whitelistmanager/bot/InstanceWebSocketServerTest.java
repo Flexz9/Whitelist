@@ -136,6 +136,16 @@ class InstanceWebSocketServerTest {
         assertTrue(repository.setWhitelistLinkActive("discord-user", true));
     }
 
+    @Test
+    void chatMessageKeepsEveryoneAndHereTextWithoutAllowingMentions() {
+        String content = "Minecraft says @everyone and @here";
+
+        var message = InstanceWebSocketServer.chatMessageData(content);
+
+        assertEquals(content, message.getContent());
+        assertTrue(message.getAllowedMentions().isEmpty());
+    }
+
     private void insertInstance(UUID id, String name, String token) throws SQLException {
         String hash = new InstanceRepository(database).hashToken(token);
         try (var connection = database.connection();

@@ -12,6 +12,8 @@ import java.lang.reflect.Type;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -21,11 +23,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 public final class ModWebSocketClient implements WebSocket.Listener {
     private static final Logger LOG = LogUtils.getLogger();
     private static final Gson GSON = new Gson();
+    private static final int TOKEN_REJECTION_BACKOFF_SECONDS = 60;
+    private static final int MAX_RECONNECT_SECONDS = 300;
+    private static final int HEARTBEAT_INTERVAL_SECONDS = 30;
+    private static final int HEARTBEAT_CHECK_SECONDS = 5;
+    private static final int HEARTBEAT_TIMEOUT_SECONDS = 10;
     private static final Type WHITELIST_ENTRIES_TYPE = new TypeToken<List<WhitelistEntry>>() {
     }.getType();
 
@@ -41,8 +49,12 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     private final AtomicBoolean connecting = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicInteger consecutiveFailures = new AtomicInteger();
     private final StringBuilder fragments = new StringBuilder();
     private volatile WebSocket socket;
+    private volatile long nextAttemptNanos;
+    private volatile long lastPingNanos;
+    private volatile long outstandingPingNanos;
 
     public ModWebSocketClient(String endpoint, String token, int reconnectSeconds,
                               Consumer<List<WhitelistEntry>> onWhitelistSync,
@@ -63,11 +75,14 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     public void connect() {
         if (started.compareAndSet(false, true)) {
             scheduler.scheduleWithFixedDelay(this::connectOnce, 0, reconnectSeconds, TimeUnit.SECONDS);
+            scheduler.scheduleWithFixedDelay(
+                    this::checkHeartbeat, HEARTBEAT_CHECK_SECONDS, HEARTBEAT_CHECK_SECONDS, TimeUnit.SECONDS);
         }
     }
 
     private void connectOnce() {
-        if (closed.get() || connected.get() || !connecting.compareAndSet(false, true)) {
+        if (closed.get() || connected.get() || System.nanoTime() < nextAttemptNanos
+                || !connecting.compareAndSet(false, true)) {
             return;
         }
         try {
@@ -79,16 +94,15 @@ public final class ModWebSocketClient implements WebSocket.Listener {
                         connecting.set(false);
                         if (error != null) {
                             LOG.warn("Could not connect to the Whitelist Manager bot at {}", endpoint, error);
+                            scheduleRetry(isTokenRejected(error));
                         } else if (closed.get()) {
                             webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "server stopping");
-                        } else {
-                            socket = webSocket;
-                            connected.set(true);
                         }
                     });
         } catch (RuntimeException error) {
             connecting.set(false);
             LOG.warn("Could not start the Whitelist Manager WebSocket connection to {}", endpoint, error);
+            scheduleRetry(isTokenRejected(error));
         }
     }
 
@@ -98,6 +112,7 @@ public final class ModWebSocketClient implements WebSocket.Listener {
             current.sendText(payload, true).whenComplete((ignored, error) -> {
                 if (error != null) {
                     LOG.warn("Could not send a message to the Whitelist Manager bot", error);
+                    connectionFailed(current, error);
                 }
             });
         }
@@ -112,6 +127,10 @@ public final class ModWebSocketClient implements WebSocket.Listener {
         socket = webSocket;
         connected.set(true);
         connecting.set(false);
+        consecutiveFailures.set(0);
+        nextAttemptNanos = 0;
+        lastPingNanos = System.nanoTime();
+        outstandingPingNanos = 0;
         LOG.info("Connected to the Whitelist Manager bot at {}", endpoint);
         webSocket.request(1);
     }
@@ -197,23 +216,110 @@ public final class ModWebSocketClient implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-        if (socket == webSocket) {
-            socket = null;
-        }
-        connected.set(false);
-        connecting.set(false);
         LOG.info("Disconnected from the Whitelist Manager bot: {}", reason);
+        connectionFailed(webSocket, null);
         return null;
     }
 
     @Override
     public void onError(WebSocket webSocket, Throwable error) {
+        LOG.error("Whitelist Manager WebSocket error", error);
+        connectionFailed(webSocket, error);
+    }
+
+    @Override
+    public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
+        webSocket.request(1);
+        return webSocket.sendPong(message);
+    }
+
+    @Override
+    public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
+        if (socket == webSocket) {
+            outstandingPingNanos = 0;
+        }
+        webSocket.request(1);
+        return null;
+    }
+
+    private void checkHeartbeat() {
+        if (closed.get() || !connected.get()) {
+            return;
+        }
+        WebSocket current = socket;
+        if (current == null) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        long pingSentAt = outstandingPingNanos;
+        if (heartbeatExpired(pingSentAt, now)) {
+            LOG.warn("Whitelist Manager WebSocket heartbeat timed out; reconnecting");
+            connectionFailed(current, null);
+            current.abort();
+            return;
+        }
+        if (pingSentAt == 0
+                && now - lastPingNanos >= TimeUnit.SECONDS.toNanos(HEARTBEAT_INTERVAL_SECONDS)) {
+            outstandingPingNanos = now;
+            lastPingNanos = now;
+            try {
+                current.sendPing(ByteBuffer.allocate(0)).whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        LOG.warn("Could not send a Whitelist Manager WebSocket heartbeat", error);
+                        connectionFailed(current, error);
+                    }
+                });
+            } catch (RuntimeException error) {
+                LOG.warn("Could not send a Whitelist Manager WebSocket heartbeat", error);
+                connectionFailed(current, error);
+            }
+        }
+    }
+
+    private void connectionFailed(WebSocket failedSocket, Throwable error) {
+        if (closed.get() || socket != failedSocket) {
+            return;
+        }
+        socket = null;
         connected.set(false);
         connecting.set(false);
-        if (socket == webSocket) {
-            socket = null;
+        outstandingPingNanos = 0;
+        scheduleRetry(isTokenRejected(error));
+    }
+
+    private void scheduleRetry(boolean tokenRejected) {
+        if (closed.get()) {
+            return;
         }
-        LOG.error("Whitelist Manager WebSocket error", error);
+        int failures = consecutiveFailures.incrementAndGet();
+        long delaySeconds = retryDelaySeconds(reconnectSeconds, failures, tokenRejected);
+        nextAttemptNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(delaySeconds);
+        LOG.info("Will retry the Whitelist Manager WebSocket connection in {} seconds", delaySeconds);
+    }
+
+    private static boolean isTokenRejected(Throwable error) {
+        while (error != null) {
+            if (error instanceof WebSocketHandshakeException handshakeError) {
+                int statusCode = handshakeError.getResponse().statusCode();
+                return statusCode == 401 || statusCode == 403;
+            }
+            error = error.getCause();
+        }
+        return false;
+    }
+
+    static long retryDelaySeconds(int reconnectSeconds, int failures, boolean tokenRejected) {
+        long initialDelay = tokenRejected
+                ? Math.max(reconnectSeconds, TOKEN_REJECTION_BACKOFF_SECONDS)
+                : reconnectSeconds;
+        int exponent = Math.min(Math.max(failures - 1, 0), 30);
+        return Math.min(MAX_RECONNECT_SECONDS, initialDelay * (1L << exponent));
+    }
+
+    static boolean heartbeatExpired(long pingSentAtNanos, long nowNanos) {
+        return pingSentAtNanos != 0
+                && nowNanos - pingSentAtNanos >= TimeUnit.SECONDS.toNanos(HEARTBEAT_TIMEOUT_SECONDS);
     }
 
     public void close() {

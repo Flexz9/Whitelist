@@ -14,7 +14,7 @@ public final class WhitelistManagerConfig {
             .comment("Instance token returned by the bot's /instance-create command")
             .define("token", "");
     public static final ModConfigSpec.IntValue RECONNECT_SECONDS = BUILDER
-            .comment("Seconds between connection attempts")
+            .comment("Base retry delay; rejected tokens wait at least 60 seconds")
             .defineInRange("reconnect-seconds", 5, 1, 300);
 
     public static final ModConfigSpec SPEC = BUILDER.build();
