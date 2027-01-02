@@ -1,5 +1,6 @@
 package com.whitelistmanager.bot;
 
+import com.whitelistmanager.shared.WhitelistEntry;
 import net.dv8tion.jda.api.JDA;
 import org.java_websocket.WebSocket;
 import org.java_websocket.handshake.ClientHandshake;
@@ -9,10 +10,14 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InstanceWebSocketServerTest {
     private Database database;
@@ -35,9 +40,11 @@ class InstanceWebSocketServerTest {
                     """);
             statement.execute("""
                     CREATE TABLE whitelist_links (
+                        discord_user_id VARCHAR(64) NOT NULL,
                         minecraft_uuid UUID NOT NULL,
                         minecraft_name VARCHAR(16) NOT NULL,
-                        active BOOLEAN NOT NULL
+                        active BOOLEAN NOT NULL,
+                        updated_at TIMESTAMP
                     )
                     """);
         }
@@ -70,6 +77,65 @@ class InstanceWebSocketServerTest {
         server.onClose(socket, 4001, "Instance token renewed", false);
     }
 
+    @Test
+    void broadcastsSingleUserUpdatesToEveryConnectedInstance() throws SQLException {
+        UUID firstInstance = UUID.randomUUID();
+        UUID secondInstance = UUID.randomUUID();
+        insertInstance(firstInstance, "survival", "first-token");
+        insertInstance(secondInstance, "creative", "second-token");
+        List<String> firstMessages = new ArrayList<>();
+        List<String> secondMessages = new ArrayList<>();
+        WebSocket firstSocket = webSocketProxy(new AtomicReference<>(), firstMessages);
+        WebSocket secondSocket = webSocketProxy(new AtomicReference<>(), secondMessages);
+        server.onOpen(firstSocket, handshakeProxy("Bearer first-token"));
+        server.onOpen(secondSocket, handshakeProxy("Bearer second-token"));
+
+        server.broadcastWhitelistUpdate("whitelist_add",
+                new WhitelistEntry("c1aa43fe-1715-4c65-99eb-3ec6fa8ccad8", "Steve", true));
+        assertTrue(firstMessages.getLast().contains("\"type\":\"whitelist_add\""));
+        assertTrue(secondMessages.getLast().contains("\"type\":\"whitelist_add\""));
+        assertTrue(firstMessages.getLast().contains("\"active\":true"));
+        assertTrue(secondMessages.getLast().contains("\"active\":true"));
+
+        server.broadcastWhitelistUpdate("whitelist_remove",
+                new WhitelistEntry("c1aa43fe-1715-4c65-99eb-3ec6fa8ccad8", "Steve", false));
+
+        assertTrue(firstMessages.getLast().contains("\"type\":\"whitelist_remove\""));
+        assertTrue(secondMessages.getLast().contains("\"type\":\"whitelist_remove\""));
+        assertTrue(firstMessages.getLast().contains("\"minecraftName\":\"Steve\""));
+        assertTrue(secondMessages.getLast().contains("\"minecraftName\":\"Steve\""));
+        assertTrue(firstMessages.getLast().contains("\"active\":false"));
+        assertTrue(secondMessages.getLast().contains("\"active\":false"));
+        assertEquals(3, firstMessages.size());
+        assertEquals(3, secondMessages.size());
+        server.onClose(firstSocket, 1000, "test complete", false);
+        server.onClose(secondSocket, 1000, "test complete", false);
+    }
+
+    @Test
+    void whitelistLinkStateChangesAreIdempotentAndReturnTheProfile() throws SQLException {
+        UUID minecraftUuid = UUID.randomUUID();
+        try (var connection = database.connection();
+             var statement = connection.prepareStatement("""
+                     INSERT INTO whitelist_links(
+                         discord_user_id, minecraft_uuid, minecraft_name, active
+                     ) VALUES (?, ?, ?, TRUE)
+                     """)) {
+            statement.setString(1, "discord-user");
+            statement.setObject(2, minecraftUuid);
+            statement.setString(3, "Steve");
+            statement.executeUpdate();
+        }
+
+        ApplicationRepository repository = new ApplicationRepository(database);
+
+        assertTrue(repository.setWhitelistLinkActive("discord-user", false));
+        assertEquals(new WhitelistEntry(minecraftUuid.toString(), "Steve", false),
+                repository.getWhitelistLink("discord-user").orElseThrow());
+        assertFalse(repository.setWhitelistLinkActive("discord-user", false));
+        assertTrue(repository.setWhitelistLinkActive("discord-user", true));
+    }
+
     private void insertInstance(UUID id, String name, String token) throws SQLException {
         String hash = new InstanceRepository(database).hashToken(token);
         try (var connection = database.connection();
@@ -84,6 +150,10 @@ class InstanceWebSocketServerTest {
     }
 
     private WebSocket webSocketProxy(AtomicReference<Object[]> closeArguments) {
+        return webSocketProxy(closeArguments, new ArrayList<>());
+    }
+
+    private WebSocket webSocketProxy(AtomicReference<Object[]> closeArguments, List<String> messages) {
         return (WebSocket) Proxy.newProxyInstance(
                 WebSocket.class.getClassLoader(),
                 new Class<?>[]{WebSocket.class},
@@ -92,7 +162,10 @@ class InstanceWebSocketServerTest {
                         closeArguments.set(args);
                         yield null;
                     }
-                    case "send" -> null;
+                    case "send" -> {
+                        messages.add((String) args[0]);
+                        yield null;
+                    }
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "equals" -> proxy == args[0];
                     case "toString" -> "test-websocket";

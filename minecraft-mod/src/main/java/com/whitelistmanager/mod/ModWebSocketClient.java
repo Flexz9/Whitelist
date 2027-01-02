@@ -33,6 +33,8 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     private final String token;
     private final int reconnectSeconds;
     private final Consumer<List<WhitelistEntry>> onWhitelistSync;
+    private final Consumer<WhitelistEntry> onWhitelistAdd;
+    private final Consumer<WhitelistEntry> onWhitelistRemove;
     private final HttpClient client;
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean connected = new AtomicBoolean();
@@ -43,11 +45,15 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     private volatile WebSocket socket;
 
     public ModWebSocketClient(String endpoint, String token, int reconnectSeconds,
-                              Consumer<List<WhitelistEntry>> onWhitelistSync) {
+                              Consumer<List<WhitelistEntry>> onWhitelistSync,
+                              Consumer<WhitelistEntry> onWhitelistAdd,
+                              Consumer<WhitelistEntry> onWhitelistRemove) {
         this.endpoint = URI.create(endpoint);
         this.token = token;
         this.reconnectSeconds = reconnectSeconds;
         this.onWhitelistSync = onWhitelistSync;
+        this.onWhitelistAdd = onWhitelistAdd;
+        this.onWhitelistRemove = onWhitelistRemove;
         this.client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
@@ -130,7 +136,16 @@ public final class ModWebSocketClient implements WebSocket.Listener {
     private void handleTextMessage(String json) {
         try {
             Optional<List<WhitelistEntry>> sync = parseWhitelistSync(json);
-            sync.ifPresent(entries -> onWhitelistSync.accept(List.copyOf(entries)));
+            if (sync.isPresent()) {
+                onWhitelistSync.accept(List.copyOf(sync.get()));
+                return;
+            }
+            Optional<WhitelistEntry> add = parseWhitelistAdd(json);
+            if (add.isPresent()) {
+                onWhitelistAdd.accept(add.get());
+                return;
+            }
+            parseWhitelistRemove(json).ifPresent(onWhitelistRemove);
         } catch (RuntimeException error) {
             LOG.error("Could not process a WebSocket message from the Whitelist Manager bot", error);
         }
@@ -153,6 +168,31 @@ public final class ModWebSocketClient implements WebSocket.Listener {
             throw new JsonParseException("Whitelist sync entries could not be parsed");
         }
         return Optional.of(entries);
+    }
+
+    static Optional<WhitelistEntry> parseWhitelistAdd(String json) {
+        return parseWhitelistUpdate(json, "whitelist_add");
+    }
+
+    static Optional<WhitelistEntry> parseWhitelistRemove(String json) {
+        return parseWhitelistUpdate(json, "whitelist_remove");
+    }
+
+    private static Optional<WhitelistEntry> parseWhitelistUpdate(String json, String expectedType) {
+        ProtocolMessage message = GSON.fromJson(json, ProtocolMessage.class);
+        if (message == null || !expectedType.equals(message.type())) {
+            return Optional.empty();
+        }
+        Map<String, Object> payload = message.payload();
+        if (payload == null || payload.get("minecraftUuid") == null
+                || payload.get("minecraftName") == null || payload.get("active") == null) {
+            throw new JsonParseException("Whitelist update message has no Minecraft profile");
+        }
+        WhitelistEntry entry = GSON.fromJson(GSON.toJson(payload), WhitelistEntry.class);
+        if (entry == null || entry.active() != "whitelist_add".equals(expectedType)) {
+            throw new JsonParseException("Whitelist update message has an invalid active state");
+        }
+        return Optional.of(entry);
     }
 
     @Override

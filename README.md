@@ -8,7 +8,7 @@ A Java 21 project for managing Minecraft whitelist applications through Discord.
 - Admins and moderators vote on applications. Applications are approved when at least 70% of the server's staff approve; the bot then creates the whitelist link and assigns the configured whitelist role.
 - Members with the configured legacy whitelist role can migrate through the application flow.
 - The bot registers Minecraft instances through `/instance-create`, creates Discord channels for them, and gives the admin a one-time instance token. Admins can replace a token with `/instance-renew-token`.
-- Authenticated instances receive the active whitelist on WebSocket connection. The endpoint also accepts chat messages and batches of interaction logs.
+- Authenticated instances receive the active whitelist on WebSocket connection and per-player add/remove updates while connected. The endpoint also accepts chat messages and batches of interaction logs.
 - Flyway manages the PostgreSQL schema.
 
 ## Project layout
@@ -110,4 +110,4 @@ gradle build
 
 ## Minecraft instance integration
 
-Use `/instance-create` to register an instance and create its Discord channels. Install the JAR from `minecraft-mod/build/libs/` on the NeoForge 1.21.1 dedicated server, then set the bot's `ws://` or `wss://` endpoint and the returned instance token in `config/whitelistmanager-common.toml`. This common config is not synced to connecting clients, so the instance token remains server-side. To rotate a token, run `/instance-renew-token` with the instance name; the bot invalidates the old token, disconnects that instance, and returns the new token ephemerally. The mod reconnects automatically and applies each full whitelist sync on the server thread. Before applying the first sync, it saves an existing `whitelist.json` as `whitelist.json.whitelistmanager-backup`; each full sync then replaces the active whitelist with the bot's approved entries.
+Use `/instance-create` to register an instance and create its Discord channels. Install the JAR from `minecraft-mod/build/libs/` on the NeoForge 1.21.1 dedicated server, then set the bot's `ws://` or `wss://` endpoint and the returned instance token in `config/whitelistmanager-common.toml`. This common config is not synced to connecting clients, so the instance token remains server-side. To rotate a token, run `/instance-renew-token` with the instance name; the bot invalidates the old token, disconnects that instance, and returns the new token ephemerally. The mod reconnects automatically, enables the whitelist and whitelist enforcement, and applies full syncs and per-player add/remove updates on the server thread. Removed online players are kicked. Before applying the first full sync, it saves an existing `whitelist.json` as `whitelist.json.whitelistmanager-backup`; each full sync then replaces the active whitelist with the bot's approved entries.

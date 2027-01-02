@@ -8,7 +8,9 @@ import com.google.gson.JsonParser;
 import com.mojang.authlib.GameProfile;
 import com.mojang.logging.LogUtils;
 import com.whitelistmanager.shared.WhitelistEntry;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.UserWhiteList;
 import net.minecraft.server.players.UserWhiteListEntry;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -43,6 +45,7 @@ public final class WhitelistManagerMod {
 
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
+        enableWhitelist(event.getServer());
         String endpoint = WhitelistManagerConfig.ENDPOINT.get();
         String token = WhitelistManagerConfig.TOKEN.get();
         if (endpoint.isBlank() || token.isBlank()) {
@@ -55,9 +58,16 @@ public final class WhitelistManagerMod {
                 endpoint,
                 token,
                 WhitelistManagerConfig.RECONNECT_SECONDS.get(),
-                entries -> server.execute(() -> applyWhitelist(server, entries))
+                entries -> server.execute(() -> applyWhitelist(server, entries)),
+                entry -> server.execute(() -> applyWhitelistUpdate(server, entry, true)),
+                entry -> server.execute(() -> applyWhitelistUpdate(server, entry, false))
         );
         client.connect();
+    }
+
+    private void enableWhitelist(MinecraftServer server) {
+        server.getPlayerList().setUsingWhiteList(true);
+        server.setEnforceWhitelist(true);
     }
 
     @SubscribeEvent
@@ -94,6 +104,7 @@ public final class WhitelistManagerMod {
         }
 
         UserWhiteList whitelist = server.getPlayerList().getWhiteList();
+        enableWhitelist(server);
         if (!backupWhitelist(whitelist)) {
             return;
         }
@@ -127,7 +138,66 @@ public final class WhitelistManagerMod {
             return;
         }
 
+        for (Map.Entry<UUID, GameProfile> entry : existing.entrySet()) {
+            if (!incoming.containsKey(entry.getKey())) {
+                kickRemovedPlayer(server, entry.getKey());
+            }
+        }
         LOG.info("Applied full whitelist sync with {} active players", incoming.size());
+    }
+
+    private void applyWhitelistUpdate(MinecraftServer server, WhitelistEntry entry, boolean active) {
+        GameProfile profile;
+        try {
+            profile = parseProfile(entry);
+            if (entry.active() != active) {
+                throw new IllegalArgumentException("Whitelist update active state does not match its type");
+            }
+        } catch (IllegalArgumentException error) {
+            LOG.error("Rejected invalid whitelist update; the existing whitelist was left unchanged", error);
+            return;
+        }
+
+        enableWhitelist(server);
+        UserWhiteList whitelist = server.getPlayerList().getWhiteList();
+        try {
+            UserWhiteListEntry existing = whitelist.get(profile);
+            if (active) {
+                if (existing != null) {
+                    whitelist.remove(profile);
+                }
+                whitelist.add(new UserWhiteListEntry(profile));
+            } else {
+                whitelist.remove(profile);
+            }
+            whitelist.save();
+        } catch (IOException error) {
+            LOG.error("Could not persist whitelist update for {}", profile.getId(), error);
+            return;
+        }
+
+        if (!active) {
+            kickRemovedPlayer(server, profile.getId());
+        }
+        LOG.info("Applied whitelist {} for {}", active ? "add" : "remove", profile.getId());
+    }
+
+    private GameProfile parseProfile(WhitelistEntry entry) {
+        if (entry == null || entry.minecraftUuid() == null) {
+            throw new IllegalArgumentException("Whitelist update contains an incomplete entry");
+        }
+        UUID uuid = UUID.fromString(entry.minecraftUuid());
+        if (entry.minecraftName() == null || !entry.minecraftName().matches("[A-Za-z0-9_]{3,16}")) {
+            throw new IllegalArgumentException("Invalid Minecraft name in whitelist update");
+        }
+        return new GameProfile(uuid, entry.minecraftName());
+    }
+
+    private void kickRemovedPlayer(MinecraftServer server, UUID uuid) {
+        ServerPlayer player = server.getPlayerList().getPlayer(uuid);
+        if (player != null) {
+            player.connection.disconnect(Component.literal("You have been removed from the whitelist."));
+        }
     }
 
     private Map<UUID, GameProfile> readExistingWhitelist(Path whitelistFile) throws IOException {

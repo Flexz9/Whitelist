@@ -1,13 +1,16 @@
 package com.whitelistmanager.bot;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.whitelistmanager.shared.WhitelistEntry;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.UUID;
-import java.util.Map;
 import java.util.HashMap;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 public final class ApplicationRepository {
     private final Database database;
@@ -104,11 +107,33 @@ public final class ApplicationRepository {
              PreparedStatement statement = connection.prepareStatement("""
                      UPDATE whitelist_links
                      SET active = ?, updated_at = NOW()
-                     WHERE discord_user_id = ?
+                     WHERE discord_user_id = ? AND active <> ?
                      """)) {
             statement.setBoolean(1, active);
             statement.setString(2, discordUserId);
+            statement.setBoolean(3, active);
             return statement.executeUpdate() > 0;
+        }
+    }
+
+    public Optional<WhitelistEntry> getWhitelistLink(String discordUserId) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT minecraft_uuid, minecraft_name, active
+                     FROM whitelist_links
+                     WHERE discord_user_id = ?
+                     """)) {
+            statement.setString(1, discordUserId);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return Optional.empty();
+                }
+                return Optional.of(new WhitelistEntry(
+                        result.getString("minecraft_uuid"),
+                        result.getString("minecraft_name"),
+                        result.getBoolean("active")
+                ));
+            }
         }
     }
 

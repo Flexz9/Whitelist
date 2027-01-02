@@ -2,6 +2,7 @@ package com.whitelistmanager.bot;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.whitelistmanager.shared.WhitelistEntry;
 import net.dv8tion.jda.api.JDA;
 import org.java_websocket.WebSocket;
 import org.java_websocket.handshake.ClientHandshake;
@@ -201,7 +202,30 @@ public final class InstanceWebSocketServer extends WebSocketServer {
     }
 
     public void broadcast(String message) {
-        broadcast(message, connections.keySet());
+        for (WebSocket connection : connections.keySet()) {
+            try {
+                connection.send(message);
+            } catch (RuntimeException error) {
+                LOG.error("Could not broadcast a message to an instance", error);
+            }
+        }
+    }
+
+    public void broadcastWhitelistUpdate(String type, WhitelistEntry entry) {
+        if (!"whitelist_add".equals(type) && !"whitelist_remove".equals(type)) {
+            throw new IllegalArgumentException("Unsupported whitelist update type: " + type);
+        }
+        if (entry == null) {
+            throw new IllegalArgumentException("Whitelist update entry must not be null");
+        }
+        try {
+            broadcast(mapper.writeValueAsString(Map.of(
+                    "type", type,
+                    "payload", entry
+            )));
+        } catch (java.io.IOException error) {
+            throw new IllegalStateException("Could not broadcast whitelist update", error);
+        }
     }
 
     public int disconnectInstance(UUID instanceId) {

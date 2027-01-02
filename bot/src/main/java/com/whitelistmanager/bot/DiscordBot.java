@@ -1,5 +1,6 @@
 package com.whitelistmanager.bot;
 
+import com.whitelistmanager.shared.WhitelistEntry;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
@@ -296,6 +297,7 @@ public final class DiscordBot extends ListenerAdapter {
             if (deprecated) {
                 applications.approve(applicationId, event.getUser().getId(), profile.name(),
                         UUID.fromString(profile.uuid()), "Deprecated whitelist role migration");
+                broadcastWhitelistUpdate(new WhitelistEntry(profile.uuid(), profile.name(), true));
                 event.getGuild().addRoleToMember(event.getMember(), event.getGuild().getRoleById(config.whitelistRoleId()))
                         .reason("Deprecated whitelist migration")
                         .queue();
@@ -376,6 +378,8 @@ public final class DiscordBot extends ListenerAdapter {
             if (ApplicationPolicy.isApproved(approvalCount, staffIds.size())) {
                 applications.approve(applicationId, summary.discordUserId(), summary.minecraftName(),
                         summary.minecraftUuid(), "Approved by " + approvalCount + " of " + staffIds.size() + " staff");
+                broadcastWhitelistUpdate(new WhitelistEntry(
+                        summary.minecraftUuid().toString(), summary.minecraftName(), true));
                 Member applicant = event.getGuild().getMemberById(summary.discordUserId());
                 var whitelistRole = event.getGuild().getRoleById(config.whitelistRoleId());
                 if (applicant != null && whitelistRole != null) {
@@ -522,7 +526,11 @@ public final class DiscordBot extends ListenerAdapter {
     @Override
     public void onGuildMemberJoin(@NotNull GuildMemberJoinEvent event) {
         try {
-            if (applications.setWhitelistLinkActive(event.getMember().getId(), true)) {
+            applications.setWhitelistLinkActive(event.getMember().getId(), true);
+            var link = applications.getWhitelistLink(event.getMember().getId())
+                    .filter(WhitelistEntry::active);
+            link.ifPresent(this::broadcastWhitelistUpdate);
+            if (link.isPresent()) {
                 var whitelistRole = event.getGuild().getRoleById(config.whitelistRoleId());
                 if (whitelistRole != null) {
                     event.getGuild().addRoleToMember(event.getMember(), whitelistRole)
@@ -566,9 +574,26 @@ public final class DiscordBot extends ListenerAdapter {
 
     private void setWhitelistLinkState(String discordUserId, boolean active) {
         try {
-            applications.setWhitelistLinkActive(discordUserId, active);
+            if (applications.setWhitelistLinkActive(discordUserId, active)) {
+                applications.getWhitelistLink(discordUserId)
+                        .ifPresent(entry -> broadcastWhitelistUpdate(entry, active));
+            }
         } catch (SQLException error) {
             LOG.error("Could not update whitelist link state for member {}", discordUserId, error);
+        }
+    }
+
+    private void broadcastWhitelistUpdate(WhitelistEntry entry) {
+        broadcastWhitelistUpdate(entry, true);
+    }
+
+    private void broadcastWhitelistUpdate(WhitelistEntry entry, boolean active) {
+        InstanceWebSocketServer current = webSocketServer;
+        if (current != null) {
+            current.broadcastWhitelistUpdate(
+                    active ? "whitelist_add" : "whitelist_remove",
+                    new WhitelistEntry(entry.minecraftUuid(), entry.minecraftName(), active)
+            );
         }
     }
 }
