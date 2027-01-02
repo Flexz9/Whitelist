@@ -4,6 +4,7 @@ import com.whitelistmanager.shared.WhitelistEntry;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Message;
+import net.dv8tion.jda.api.entities.MessageHistory;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.events.session.ReadyEvent;
 import net.dv8tion.jda.api.entities.emoji.Emoji;
@@ -45,6 +46,7 @@ public final class DiscordBot extends ListenerAdapter {
     private final BotConfig config;
     private final Database database;
     private final ApplicationRepository applications;
+    private final ModerationActionRepository moderationActions;
     private final InstanceRepository instances;
     private final MinecraftProfileResolver profiles;
     private volatile String connectedChatMessageId;
@@ -54,6 +56,7 @@ public final class DiscordBot extends ListenerAdapter {
         this.config = config;
         this.database = database;
         this.applications = new ApplicationRepository(database);
+        this.moderationActions = new ModerationActionRepository(database);
         this.instances = new InstanceRepository(database);
         this.profiles = new MinecraftProfileResolver();
     }
@@ -98,14 +101,21 @@ public final class DiscordBot extends ListenerAdapter {
     }
 
     private void purgeEntryChannel(TextChannel entry) {
-        entry.getHistory().retrievePast(100).queue(messages -> {
+        purgeEntryChannel(entry.getHistory());
+    }
+
+    private void purgeEntryChannel(MessageHistory history) {
+        history.retrievePast(100).queue(messages -> {
             for (Message message : messages) {
                 message.delete().reason("Protected entry channel startup purge").queue(
                         null,
                         error -> LOG.debug("Could not purge entry message {}", message.getId())
                 );
             }
-        });
+            if (messages.size() == 100) {
+                purgeEntryChannel(history);
+            }
+        }, error -> LOG.error("Could not retrieve entry-channel history for startup purge", error));
     }
 
     private void updateConnectedChatPermissions(ReadyEvent event) {
@@ -179,10 +189,30 @@ public final class DiscordBot extends ListenerAdapter {
         }
 
         event.getMessage().delete().reason("Messages are not allowed in the protected entry channel").queue();
+
+        Member author = event.getMember();
+        Member selfMember = event.getGuild().getSelfMember();
+        if (author == null
+                || !selfMember.hasPermission(Permission.BAN_MEMBERS)
+                || !selfMember.canInteract(author)) {
+            return;
+        }
+
         event.getGuild().ban(event.getAuthor(), 0, TimeUnit.SECONDS)
                 .reason("Posted a message in the protected entry channel")
                 .queue(
-                        null,
+                        ignored -> {
+                            try {
+                                moderationActions.recordSuccessfulEntryBan(
+                                        event.getAuthor().getId(),
+                                        event.getGuild().getId(),
+                                        event.getChannel().getId()
+                                );
+                            } catch (SQLException error) {
+                                LOG.error("Could not record entry-channel ban for {}",
+                                        event.getAuthor().getId(), error);
+                            }
+                        },
                         error -> LOG.debug("Skipped entry-channel ban for {}: {}", event.getAuthor().getId(), error.getMessage())
                 );
     }
